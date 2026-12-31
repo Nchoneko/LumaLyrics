@@ -1,0 +1,1093 @@
+﻿using System;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using System.Net.Http;
+using System.IO;
+using System.Linq;
+using System.Diagnostics;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Runtime.InteropServices;
+using Windows.Media.Control;
+using F = System.Windows.Forms;
+using G = System.Globalization.CultureInfo;
+
+[assembly: System.Reflection.AssemblyProduct("浮光歌词")]
+[assembly: System.Reflection.AssemblyTitle("浮光歌词")]
+[assembly: System.Reflection.AssemblyVersion(Luma.ReleaseVersion + ".0")]
+[assembly: System.Reflection.AssemblyFileVersion(Luma.ReleaseVersion + ".0")]
+[assembly: System.Reflection.AssemblyInformationalVersion(Luma.ReleaseVersion)]
+class Line
+{
+    public double t;
+    public string s = "";
+    public List<Tuple<double, double, int, int>> words = new List<Tuple<double, double, int, int>>();
+    static double Stamp(Match m)
+    {
+        return int.Parse(m.Groups[1].Value) * 60000 + double.Parse(m.Groups[2].Value, G.InvariantCulture) * 1000;
+    }
+
+    public static List<Line> Parse(string raw)
+    {
+        var all = new List<Line>();
+        var offset = Regex.Match(raw, @"(?i)\[offset:([+-]?\d+)\]");
+        foreach (string a in raw.Split('\n'))
+        {
+            string b = a.Trim();
+            var y = Regex.Match(b, @"^\[(\d+),\d+\]");
+            if (y.Success)
+            {
+                var l = new Line
+                {
+                    t = double.Parse(y.Groups[1].Value)
+                };
+                foreach (Match m in Regex.Matches(b, @"\((\d+),(\d+)(?:,\d+)?\)(.*?)(?=\(\d+,\d+(?:,\d+)?\)|$)"))
+                {
+                    var v = m.Groups[3].Value;
+                    l.words.Add(Tuple.Create(double.Parse(m.Groups[1].Value), double.Parse(m.Groups[2].Value), l.s.Length, v.Length));
+                    l.s += v;
+                }
+
+                if (l.s.Length > 0)
+                    all.Add(l);
+                continue;
+            }
+
+            var tags = Regex.Matches(b, @"\[(\d+):(\d+(?:\.\d+)?)\]");
+            if (tags.Count == 0)
+                continue;
+            var last = tags[tags.Count - 1];
+            var body = b.Substring(last.Index + last.Length);
+            foreach (Match tag in tags)
+            {
+                var l = new Line
+                {
+                    t = Stamp(tag)
+                };
+                var marks = Regex.Matches(body, @"<(\d+):(\d+(?:\.\d+)?)>");
+                int i = 0;
+                double start = l.t;
+                foreach (Match m in marks)
+                {
+                    string v = body.Substring(i, m.Index - i);
+                    if (v.Length > 0)
+                        l.words.Add(Tuple.Create(start, Stamp(m) - start, l.s.Length, v.Length));
+                    l.s += v;
+                    start = Stamp(m);
+                    i = m.Index + m.Length;
+                }
+
+                l.s += body.Substring(i);
+                all.Add(l);
+            }
+        }
+
+        double shift = offset.Success ? double.Parse(offset.Groups[1].Value) : 0;
+        foreach (var l in all)
+        {
+            l.t -= shift;
+            for (int j = 0; j < l.words.Count; j++)
+            {
+                var w = l.words[j];
+                l.words[j] = Tuple.Create(w.Item1 - shift, w.Item2, w.Item3, w.Item4);
+            }
+        }
+
+        return all.OrderBy(x => x.t).ToList();
+    }
+}
+
+partial class Luma : Window
+{
+    internal const string ReleaseVersion = "0.0.6";
+    [STAThread]
+    static void Main()
+    {
+        System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)0; // OS TLS defaults
+        var app = new Application();
+        if (Environment.GetCommandLineArgs().Contains("--test"))
+        {
+            var run = Path.Combine(Path.GetTempPath(), "LumaTests", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(run);
+            Environment.CurrentDirectory = run;
+            SelfTest();
+            return;
+        }
+
+        RunSingle(app);
+        RestartUpdated();
+    }
+
+    static readonly bool instanceTest = Environment.GetCommandLineArgs().Contains("--test-instance");
+    static void RunSingle(Application app)
+    {
+        string name = @"Local\LumaLyrics.Desktop." + System.Security.Principal.WindowsIdentity.GetCurrent().User.Value + (instanceTest ? ".Test" : "");
+        using (var wake = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, name + ".Show"))
+        using (var gate = new System.Threading.Mutex(false, name))
+        {
+            bool owner;
+            try
+            {
+                owner = gate.WaitOne(0);
+            }
+            catch (System.Threading.AbandonedMutexException)
+            {
+                owner = true;
+            }
+
+            if (!owner)
+            {
+                wake.Set();
+                return;
+            }
+
+            try
+            {
+                var main = new Luma();
+                if (instanceTest)
+                {
+                    Directory.CreateDirectory("test-work");
+                    main.demo = true;
+                    main.Left = -20000;
+                    var stop = new DispatcherTimer
+                    {
+                        Interval = TimeSpan.FromSeconds(6)
+                    };
+                    stop.Tick += (s, e) =>
+                    {
+                        stop.Stop();
+                        File.WriteAllText("test-work/instance-" + Process.GetCurrentProcess().Id + ".txt", "windows=" + app.Windows.OfType<Window>().Count(w => w.Title.Contains("设置") && w.IsVisible) + " icon=" + (main.panel != null && main.panel.Icon != null && main.tray.Icon != null));
+                        main.Close();
+                    };
+                    stop.Start();
+                }
+
+                System.Threading.RegisteredWaitHandle listener = null;
+                main.Loaded += (sender, args) =>
+                {
+                    listener = System.Threading.ThreadPool.RegisterWaitForSingleObject(wake, (state, timeout) =>
+                    {
+                        main.Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            if (main.IsLoaded)
+                            {
+                                main.Settings();
+                                main.panel.Activate();
+                            }
+                        }));
+                    }, null, System.Threading.Timeout.Infinite, false);
+                };
+                try
+                {
+                    app.Run(main);
+                }
+                finally
+                {
+                    if (listener != null)
+                        listener.Unregister(null);
+                }
+            }
+            finally
+            {
+                gate.ReleaseMutex();
+            }
+        }
+    }
+
+    System.Drawing.Icon trayImage;
+    void LoadIcon()
+    {
+        using (var stream = typeof(Luma).Assembly.GetManifestResourceStream("Luma.ico"))
+        {
+            trayImage = new System.Drawing.Icon(stream, System.Windows.Forms.SystemInformation.SmallIconSize);
+            tray.Icon = trayImage;
+            stream.Position = 0;
+            var decoder = new System.Windows.Media.Imaging.IconBitmapDecoder(stream, System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+            Icon = decoder.Frames.OrderByDescending(f => f.PixelWidth).First();
+        }
+    }
+
+    GlobalSystemMediaTransportControlsSessionManager manager;
+    async Task Init()
+    {
+        manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+    }
+
+    static readonly bool selfTesting = Environment.GetCommandLineArgs().Contains("--test");
+    static bool offline = Environment.GetCommandLineArgs().Contains("--offline") || Environment.GetCommandLineArgs().Contains("--test");
+    static HttpClient web = new HttpClient
+    {
+        Timeout = TimeSpan.FromSeconds(6),
+        MaxResponseContentBufferSize = 4194304
+    };
+    static async Task<dynamic> Json(string url)
+    {
+        if (offline)
+            throw new InvalidOperationException();
+        var json = new JavaScriptSerializer();
+        return json.DeserializeObject(await web.GetStringAsync(url));
+    }
+
+    static string Clean(string s)
+    {
+        return Regex.Replace(s.ToLowerInvariant(), @"[\s\p{P}]", "");
+    }
+
+    async Task<string> Lookup(string title, string artist, double duration)
+    {
+        if (B("noNetease") || !online || offline)
+            return "";
+        string fallback = "";
+        if (PlayerId(source) == "netease")
+        {
+            fallback = await FromQueue(title, artist);
+            if (fallback.Length > 0)
+                return fallback;
+            if (!online || B("noNetease"))
+                return "";
+        }
+
+        try
+        {
+            dynamic data = await Json("https://music.163.com/api/search/get/web?type=1&limit=10&s=" + Uri.EscapeDataString(title + " " + artist));
+            foreach (dynamic song in data["result"]["songs"])
+            {
+                if (Clean(song["name"]) != Clean(title))
+                    continue;
+                if (duration > 0 && Math.Abs((double)song["duration"] - duration) > 5000)
+                    continue;
+                bool ok = artist.Length == 0;
+                foreach (dynamic a in song["artists"])
+                    if (Clean(artist).Contains(Clean(a["name"])))
+                        ok = true;
+                if (!ok)
+                    continue;
+                if (!online || B("noNetease"))
+                    return "";
+                dynamic lyrics = await Json(LyricEndpoint + song["id"]);
+                if (lyrics.ContainsKey("yrc") && lyrics["yrc"] != null)
+                {
+                    string y = lyrics["yrc"]["lyric"];
+                    if (y != null && Line.Parse(y).Any(l => l.words.Count > 0))
+                        return WithTranslation(y, lyrics);
+                }
+
+                fallback = WithTranslation(lyrics["lrc"]["lyric"], lyrics);
+                break;
+            }
+        }
+        catch
+        {
+        }
+
+        if (!string.IsNullOrWhiteSpace(fallback))
+            return fallback;
+        return "";
+    }
+
+    async Task<string> LrcLookup(string title, string artist, double duration)
+    {
+        if (B("noLrc") || !online || offline)
+            return "";
+        try
+        {
+            dynamic results = await Json("https://lrclib.net/api/search?track_name=" + Uri.EscapeDataString(title) + "&artist_name=" + Uri.EscapeDataString(artist));
+            foreach (dynamic item in results)
+                if (item["syncedLyrics"] != null && Clean(item["trackName"]) == Clean(title) && (duration <= 0 || Math.Abs((double)item["duration"] * 1000 - duration) < 5000))
+                    return item["syncedLyrics"];
+        }
+        catch
+        {
+        }
+
+        return "";
+    }
+
+    List<Line> lines = new List<Line>();
+    string key = "", hint = "等待播放   ·   右键设置", title = "", artist = "";
+    int version;
+    static string BareTitle(string value)
+    {
+        return Regex.Replace(value.Trim(), @"^(?:(?:曲名|歌名|歌曲名)\s*[:：]\s*)+", "");
+    }
+
+    string Caption
+    {
+        get
+        {
+            var name = BareTitle(title);
+            return name.Length == 0 ? "" : "曲名：" + name;
+        }
+    }
+
+    bool titleRow;
+    void DetectTitle()
+    {
+        titleRow = false;
+        if (lines.Count == 0 || string.IsNullOrWhiteSpace(title))
+            return;
+        string first = BareTitle(lines[0].s), name = Clean(BareTitle(title));
+        if (name.Length == 0)
+            return;
+        if (Clean(first) == name)
+        {
+            titleRow = true;
+            return;
+        }
+
+        string[] parts = Regex.Split(first, @"\s+[-–—|]\s+");
+        if (parts.Length == 2 && artist.Length > 0)
+            titleRow = (Clean(parts[0]) == name && Clean(parts[1]) == Clean(artist)) || (Clean(parts[1]) == name && Clean(parts[0]) == Clean(artist));
+    }
+
+    string PathFor(string id)
+    {
+        return Path.Combine(dir, BitConverter.ToString(System.Security.Cryptography.SHA256.Create().ComputeHash(System.Text.Encoding.UTF8.GetBytes(id))) + ".lrc");
+    }
+
+    async void LoadTrack(double duration, bool refresh = false)
+    {
+        int n = ++version;
+        translationStatus = "";
+        var previous = lines;
+        var priorTranslations = translations;
+        lines = new List<Line>();
+        translations = new List<Line>();
+        hint = Caption + "   ·   匹配歌词中";
+        try
+        {
+            var path = PathFor(key);
+            string raw = await ReadLyrics(path, duration, refresh, n);
+            if (n != version)
+                return;
+            lines = Line.Parse(raw);
+            SplitBilingual();
+            DetectTitle();
+            ReadTranslations(path);
+            EnsureTranslation();
+            InvalidateVisual();
+        }
+        catch
+        {
+        }
+
+        if (n == version && refresh && lines.Count == 0)
+        {
+            lines = previous;
+            translations = priorTranslations;
+            DetectTitle();
+            InvalidateVisual();
+            if (panel != null)
+                MessageBox.Show(panel, "没有找到新的匹配，已保留原歌词。");
+        }
+
+        if (n == version)
+            hint = Caption + "   ·   右键导入歌词";
+    }
+
+    Stopwatch watch = Stopwatch.StartNew();
+    double anchor, at, speed, rawPos = -1, lastInfo = -1000, adjust;
+    double Now()
+    {
+        return watch.Elapsed.TotalMilliseconds;
+    }
+
+    double correction, seekAt = -500, lastSample;
+    readonly OutputPeak meter = new OutputPeak();
+    bool audioAssist, held;
+    float peak = -1;
+    double quietSince = -1;
+    void MonitorOutput()
+    {
+        double now = Now();
+        peak = meter.Level(now);
+        if (peak < 0 || peak >= .0001)
+            quietSince = -1;
+        else if (quietSince < 0)
+            quietSince = now;
+    }
+
+    int generation;
+    double Pos()
+    {
+        double dt = Now() - at;
+        return anchor + dt * speed + correction * (1 - Math.Exp(-dt / 180));
+    }
+
+    void Sync(double p, double updated, double rate, bool reset)
+    {
+        double now = Now(), old = Pos();
+        if (!reset && p == rawPos && rate > 0 && held)
+            return;
+        if (!reset && p == rawPos && rate == speed)
+        {
+            bool quiet = audioAssist && quietSince >= 0 && now - quietSince >= 180;
+            if (speed > 0 && mode == "网易云直读" && now - lastSample > (quiet ? 260 : 720))
+            {
+                anchor = old;
+                at = now;
+                correction = 0;
+                speed = 0;
+                dirty = "";
+                held = true;
+            }
+
+            return;
+        }
+
+        if (held && p != rawPos)
+            reset = true;
+        held = false;
+        double age = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - updated;
+        double target = p + (age >= 0 && age < (reset ? 3600000 : 1500) ? age * rate : 0);
+        if (!reset && p == rawPos && rate != speed)
+            target = old;
+        double delta = target - old;
+        // Stale forward samples must not rewind the animation during normal playback.
+        if (!reset && rate > 0 && speed > 0 && mode == "网易云直读" && p >= rawPos && delta < -130 && delta > -650)
+        {
+            rawPos = p;
+            lastSample = now;
+            return;
+        }
+
+        bool jump = reset || Math.Abs(delta) > 450 || p < rawPos - 100;
+        if (jump)
+        {
+            generation++;
+            seekAt = now;
+        }
+
+        anchor = jump || rate == 0 ? target : old;
+        correction = jump || rate == 0 ? 0 : Math.Max(-95, Math.Min(95, delta));
+        at = now;
+        rawPos = p;
+        speed = rate;
+        lastSample = now;
+        if (jump || rate == 0)
+        {
+            dirty = "";
+            InvalidateVisual();
+        }
+    }
+
+    bool busy, demo;
+    string source = "";
+    double pendingUntil, previousPosition;
+    async void Poll()
+    {
+        if (selfTesting || busy || demo)
+            return;
+        busy = true;
+        try
+        {
+            if (manager == null)
+                await Init();
+            if (demo)
+                return;
+            var session = SelectedSession();
+            if (session == null)
+            {
+                if (source != "" || key != "" || mode != WaitingPlayer)
+                    ClearPlayer();
+                return;
+            }
+
+            if (source != "" && source != session.SourceAppUserModelId)
+                ClearPlayer();
+            bool change = false;
+            if (Now() - lastInfo > 180 || source != session.SourceAppUserModelId)
+            {
+                int epoch = playerEpoch;
+                var info = await session.TryGetMediaPropertiesAsync();
+                if (demo || epoch != playerEpoch)
+                    return;
+                if (info == null || string.IsNullOrWhiteSpace(info.Title))
+                {
+                    if (key != "")
+                        ClearPlayer();
+                    return;
+                }
+
+                lastInfo = Now();
+                source = session.SourceAppUserModelId;
+                title = (info.Title ?? "").Trim();
+                artist = (info.Artist ?? "").Trim();
+                string id = artist + "\n" + title;
+                if (id != key)
+                {
+                    previousPosition = rawPos;
+                    pendingUntil = key != "" && previousPosition > 1300 ? Now() + 1050 : 0;
+                    SelectTrack(id);
+                    change = true;
+                }
+
+                if (art == null && artAttempts < 4 && Now() >= nextArt)
+                    ReadArt(info, id);
+            }
+
+            var time = session.GetTimelineProperties();
+            var play = session.GetPlaybackInfo();
+            bool cloud = PlayerId(source) == "netease";
+            trackLength = (time.EndTime - time.StartTime).TotalMilliseconds;
+            if (change)
+            {
+                localLength = 0;
+                if (cloud && trackLength <= 0)
+                    ReadDuration(key, title, artist);
+            }
+
+            if (trackLength <= 0 && cloud)
+                trackLength = localLength;
+            var actions = play.Controls;
+            canSeek = trackLength > 0 && actions.IsPlaybackPositionEnabled;
+            canPrev = actions.IsPreviousEnabled;
+            canNext = actions.IsNextEnabled;
+            canToggle = actions.IsPlayPauseToggleEnabled || actions.IsPlayEnabled || actions.IsPauseEnabled;
+            double p = cloud && !B("noDirect") && clock != null ? clock.Get() : -1;
+            if (cloud && !B("noDirect") && p < 0)
+                Connect();
+            if (cloud && audioAssist && p >= 0)
+                MonitorOutput();
+            else
+                quietSince = -1;
+            bool active = play.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+            double rate = active ? (play.PlaybackRate ?? 1) : 0;
+            string nextMode = p >= 0 ? "网易云直读" : time.EndTime > time.StartTime || time.Position.TotalSeconds > 0 ? "系统时间轴" : "估算 · 无进度";
+            if (change)
+                LoadTrack((time.EndTime - time.StartTime).TotalMilliseconds);
+            if (cloud && pendingUntil > Now() && (p < 0 || Math.Abs(previousPosition - p) < 1350))
+            {
+                mode = "切换曲目";
+                anchor = 0;
+                speed = 0;
+                correction = 0;
+                dirty = "";
+                return;
+            }
+
+            pendingUntil = 0;
+            if (p >= 0 && !change && Math.Abs(p - Pos()) > 1000)
+                lastInfo = -1000;
+            if (p >= 0)
+                Sync(p, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), rate, change || mode != nextMode);
+            else
+                Sync((time.Position - time.StartTime).TotalMilliseconds, time.LastUpdatedTime.ToUnixTimeMilliseconds(), rate, change || mode != nextMode);
+            mode = nextMode;
+        }
+        catch
+        {
+            manager = null;
+            if (playerChoice != "" && key != "")
+                ClearPlayer();
+            if (key == "")
+                hint = "等待系统媒体信息   ·   右键设置";
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    static string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LumaLyrics");
+    F.NotifyIcon tray = new F.NotifyIcon();
+    bool online = false, locked;
+    int size = 38, bg = 0;
+    string color = "#62F5D1", back = "#151922", font = "Microsoft YaHei UI";
+    [DllImport("user32.dll")]
+    static extern int GetWindowLong(IntPtr h, int i);
+    [DllImport("user32.dll")]
+    static extern int SetWindowLong(IntPtr h, int i, int v);
+    void Lock(bool value)
+    {
+        locked = value;
+        ChangedLock();
+        InvalidateVisual();
+        var h = new WindowInteropHelper(this).Handle;
+        int s = GetWindowLong(h, -20);
+        SetWindowLong(h, -20, value ? s | 32 : s & ~32);
+    }
+
+    void Center()
+    {
+        var a = SystemParameters.WorkArea;
+        Width = Math.Min(1050, a.Width);
+        Left = a.Left + (a.Width - Width) / 2;
+        Top = a.Bottom - Height - 36;
+    }
+
+    void Pick(bool background)
+    {
+        using (var d = new F.ColorDialog
+        {
+            FullOpen = true
+        }
+
+        )
+            if (d.ShowDialog() == F.DialogResult.OK)
+            {
+                string c = "#" + (d.Color.ToArgb() & 0xffffff).ToString("X6");
+                if (background)
+                {
+                    back = c;
+                    if (bg == 0)
+                        bg = 65;
+                }
+                else
+                    color = c;
+            }
+    }
+
+    void Import()
+    {
+        var d = new Microsoft.Win32.OpenFileDialog
+        {
+            Filter = "同步歌词|*.lrc;*.yrc;*.txt|全部文件|*.*"
+        };
+        string id = key;
+        if (d.ShowDialog() != true || id != key)
+            return;
+        try
+        {
+            var raw = File.ReadAllText(d.FileName);
+            var list = Line.Parse(raw);
+            if (list.Count == 0)
+                throw new Exception();
+            version++;
+            lines = list;
+            translations.Clear();
+            SplitBilingual();
+            DetectTitle();
+            ResizeLyrics();
+            if (id != "" && !demo)
+            {
+                File.WriteAllText(PathFor(id) + ".manual", raw);
+                ReadTranslations(PathFor(id));
+                EnsureTranslation();
+                ResetVoice(true);
+            }
+            else
+            {
+                demo = true;
+                watch.Restart();
+            }
+        }
+        catch
+        {
+            MessageBox.Show("请检查文件是否为 UTF-8 编码的带时间戳歌词。");
+        }
+    }
+
+    void Preview()
+    {
+        playerEpoch++;
+        version++;
+        SelectTrack("");
+        retry = -1;
+        demo = !demo;
+        watch.Restart();
+        lastInfo = -1000;
+        lines = Line.Parse(demo ? "[0,3200](0,600,0)浮(600,500,0)光(1100,600,0)  ·  (1700,700,0)桌面(2400,800,0)歌词\n[3200,3000](3200,800,0)逐词(4000,800,0)点亮(4800,700,0)每一(5500,700,0)刻\n[6400,2400](6400,1200,0)前后歌词(7600,1200,0)平滑滚动\n[8800,2400](8800,1200,0)悬停一秒(10000,1200,0)显示操作\n[11200,2400](11200,1200,0)自由移动(12400,1200,0)锁定穿透" : "");
+        ResizeLyrics();
+        hint = "等待播放   ·   右键设置";
+    }
+
+    void Menu()
+    {
+        var m = new F.ContextMenuStrip();
+        Action<string, Action> add = (label, act) => m.Items.Add(label, null, (s, e) =>
+        {
+            act();
+            ResizeLyrics();
+            Save();
+        });
+        add("打开设置", Settings);
+        add(locked ? "解锁歌词" : "锁定并穿透鼠标（悬停 1 秒解锁）", () => Lock(!locked));
+        add("回到屏幕下方", Center);
+        add(demo ? "返回播放器" : "预览逐词效果", Preview);
+        add("导入 LRC / YRC…", Import);
+        add(online ? "关闭联网匹配" : "开启联网匹配", () =>
+        {
+            online = !online;
+            if (key != "")
+                LoadTrack(0);
+        });
+        m.Items.Add("-");
+        if (!demo && !string.IsNullOrWhiteSpace(key))
+        {
+            string captured = key;
+            add("本曲提前 25 ms    (" + songDelay + " ms)", () =>
+            {
+                if (key == captured)
+                    SetSongDelay(songDelay + 25);
+            });
+            add("本曲延后 25 ms", () =>
+            {
+                if (key == captured)
+                    SetSongDelay(songDelay - 25);
+            });
+            add("本曲归零", () =>
+            {
+                if (key == captured)
+                    SetSongDelay(0);
+            });
+            m.Items.Add("-");
+        }
+
+        add("全局提前 100 ms    (" + adjust + " ms)", () => adjust = Math.Min(3000, adjust + 100));
+        add("全局延后 100 ms", () => adjust = Math.Max(-3000, adjust - 100));
+        add("全局归零", () => adjust = 0);
+        m.Items.Add("-");
+        add("字体与字号…", () =>
+        {
+            using (var d = new F.FontDialog
+            {
+                Font = new System.Drawing.Font(font, size * .75f),
+                MinSize = 12,
+                MaxSize = 52
+            }
+
+            )
+                if (d.ShowDialog() == F.DialogResult.OK)
+                {
+                    font = d.Font.Name;
+                    size = (int)(d.Font.Size / .75);
+                }
+        });
+        add("高亮颜色…", () => Pick(false));
+        add("背景颜色…", () => Pick(true));
+        foreach (int a in new[]
+        {
+            15,
+            25,
+            50,
+            75,
+            88
+        }
+
+        )
+        {
+            int alpha = a;
+            add((bg == a ? "✓  " : "") + "解锁背景强度  " + a + "%", () => bg = alpha);
+        }
+
+        add("退出", Close);
+        m.Show(F.Cursor.Position);
+    }
+
+    string config = Path.Combine(dir, "settings");
+    bool savedVoicePreference;
+    void Save()
+    {
+        if (instanceTest || Environment.GetCommandLineArgs().Contains("--test"))
+            return;
+        string tmp = config + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllLines(tmp, new[] { font, size.ToString(), color, back, bg.ToString(), Left.ToString(), Top.ToString(), online.ToString(), adjust.ToString(), Width.ToString(), (rows > 1).ToString(), locked.ToString(), audioAssist.ToString(), (VoiceFiles.Enabled ? autoVoice : savedVoicePreference).ToString(), rows.ToString(), gap.ToString(), transition.ToString(), playerChoice, new JavaScriptSerializer().Serialize(opts) });
+            if (File.Exists(config))
+                File.Replace(tmp, config, null);
+            else
+                File.Move(tmp, config);
+        }
+        catch (Exception e)
+        {
+            Debug.WriteLine(e.Message);
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(tmp);
+            }
+            catch (Exception error)
+            {
+                Debug.WriteLine(error.Message);
+            }
+        }
+    }
+
+    public Luma()
+    {
+        opts["noDirect"] = "1";
+        Directory.CreateDirectory(dir);
+        Title = "浮光歌词";
+        WindowStyle = WindowStyle.None;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
+        Topmost = true;
+        ShowInTaskbar = false;
+        ResizeMode = ResizeMode.NoResize;
+        Height = 184;
+        Center();
+        try
+        {
+            var v = File.ReadAllLines(config);
+            if (v.Length > 17)
+                playerChoice = v[17];
+            if (v.Length > 18)
+                opts = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(v[18]) ?? opts;
+            font = v[0];
+            size = int.Parse(v[1]);
+            color = v[2];
+            back = v[3];
+            bg = int.Parse(v[4]);
+            Left = double.Parse(v[5]);
+            Top = double.Parse(v[6]);
+            online = bool.Parse(v[7]);
+            adjust = double.Parse(v[8]);
+            if (v.Length >= 12)
+            {
+                Width = double.Parse(v[9]);
+                rows = bool.Parse(v[10]) ? 3 : 1;
+                locked = bool.Parse(v[11]);
+                if (v.Length > 12)
+                    audioAssist = bool.Parse(v[12]);
+                if (v.Length > 13)
+                    savedVoicePreference = autoVoice = bool.Parse(v[13]);
+                if (v.Length >= 17)
+                {
+                    rows = Math.Max(1, Math.Min(9, int.Parse(v[14])));
+                    gap = Math.Max(0, Math.Min(32, int.Parse(v[15])));
+                    transition = Math.Max(0, Math.Min(600, int.Parse(v[16])));
+                }
+            }
+
+            if (Left + Width < 40 || Top + Height < 30 || Left > SystemParameters.VirtualScreenWidth - 40 || Top > SystemParameters.VirtualScreenHeight - 30)
+                Center();
+        }
+        catch
+        {
+        }
+
+        bg = Math.Max(0, Math.Min(100, bg));
+        if (!Regex.IsMatch(color ?? "", "^#[0-9a-fA-F]{6}$")) color = "#62F5D1";
+        if (!Regex.IsMatch(back ?? "", "^#[0-9a-fA-F]{6}$")) back = "#151922";
+        if (!VoiceFiles.Enabled) autoVoice = false;
+        size = Math.Max(16, Math.Min(68, size));
+        if (!double.IsNaN(Width))
+            Width = Math.Max(320, Math.Min(SystemParameters.VirtualScreenWidth, Width));
+        else
+            Width = 900;
+        Topmost = !B("normal");
+        ResizeLyrics();
+        if (Top + Height > SystemParameters.WorkArea.Bottom && Top >= 0 && Top < SystemParameters.WorkArea.Bottom)
+            Top = Math.Max(0, SystemParameters.WorkArea.Bottom - Height - 12);
+        web.DefaultRequestHeaders.UserAgent.ParseAdd("LumaLyrics/" + ReleaseVersion);
+        LoadIcon();
+        tray.Text = "浮光歌词 · 右键设置";
+        tray.Visible = true;
+        tray.MouseClick += (s, e) =>
+        {
+            if (e.Button == F.MouseButtons.Left)
+                Settings();
+            else
+                Menu();
+        };
+        MouseRightButtonUp += (s, e) => Menu();
+        MouseLeftButtonDown += (s, e) =>
+        {
+            if (locked)
+                return;
+            if (e.ClickCount == 2)
+            {
+                Settings();
+                return;
+            }
+
+            moving = true;
+            if (strip != null)
+                strip.Hide();
+            try
+            {
+                DragMove();
+            }
+            finally
+            {
+                moving = false;
+                entered = -1;
+            }
+
+            Save();
+        };
+        Closed += (s, e) =>
+        {
+            if (controls != null)
+                controls.Close();
+            CancelVoice();
+            if (panel != null)
+                panel.Close();
+            if (clock != null)
+                clock.Dispose();
+            Save();
+            tray.Dispose();
+            trayImage.Dispose();
+            meter.Dispose();
+        };
+        var timer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(32)
+        };
+        timer.Tick += (s, e) =>
+        {
+            StageTick();
+            Hover();
+            if (!selfTesting)
+                Poll();
+            TickVoice();
+        };
+        Loaded += (s, e) =>
+        {
+            Lock(locked);
+            timer.Start();
+            ScheduleUpdates();
+            if (!selfTesting)
+                Poll();
+        };
+        CompositionTarget.Rendering += (s, e) => Frame();
+    }
+
+    string dirty = "";
+    Brush Ink(string hex)
+    {
+        try { return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); }
+        catch (FormatException) { return new SolidColorBrush(Colors.White); }
+    }
+
+    Dictionary<Tuple<string, double, string>, FormattedText> cache = new Dictionary<Tuple<string, double, string>, FormattedText>();
+    FormattedText Label(string s, double z)
+    {
+        var id = Tuple.Create(s, z, font);
+        FormattedText result;
+        if (cache.TryGetValue(id, out result))
+            return result;
+        if (cache.Count > 400)
+            cache.Clear();
+        return cache[id] = new FormattedText(s, G.CurrentCulture, FlowDirection.LeftToRight, new Typeface(new FontFamily(font), FontStyles.Normal, FontWeight.FromOpenTypeWeight(N("weight", 700)), FontStretches.Normal), z, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+    }
+
+    Dictionary<FormattedText, Geometry> shapes = new Dictionary<FormattedText, Geometry>();
+    void Draw(DrawingContext d, string s, double z, double y, Line l, double t, double viewport = 0, bool sample = false)
+    {
+        if (viewport <= 0)
+            viewport = Width;
+        if (s == "")
+            return;
+        var ft = Label(s, z);
+        double width = ft.WidthIncludingTrailingWhitespace;
+        double x = Aligned(viewport, width, 30), progress = 0;
+        if (l != null)
+        {
+            progress = sample ? (B("plain") ? 0 : width * .54) : Progress(l, s, z, ft, t);
+            if (width > viewport - 60 && N("fit", 0) == 0)
+            {
+                double focus = sample ? width * .54 : l.words.Count > 0 ? (Sweep(l, s, z, ft, t - 95) + 2 * progress + 3 * Sweep(l, s, z, ft, t + 80) + 2 * Sweep(l, s, z, ft, t + 160) + Sweep(l, s, z, ft, t + 255)) / 9 : width * Math.Max(0, Math.Min(1, (t - l.t) / Math.Max(1, lineEnd - l.t)));
+                x = Math.Max(viewport - 30 - width, Math.Min(30, viewport / 2 - focus));
+                if (!sample)
+                {
+                    double now = Now();
+                    if (scrollLine == l && scrollGen == generation && speed > 0 && now - scrollAt < 180 && now - seekAt > 50)
+                        x = Math.Min(scrollX, scrollX + (x - scrollX) * (1 - Math.Exp(-(now - scrollAt) / 90)));
+                    scrollLine = l;
+                    scrollAt = now;
+                    scrollGen = generation;
+                    scrollX = x = Math.Max(viewport - 30 - width, Math.Min(x, Math.Min(30, viewport - 38 - progress)));
+                }
+            }
+        }
+
+        var point = new Point(x, y - ft.Height / 2);
+        Geometry shape;
+        if (!shapes.TryGetValue(ft, out shape))
+        {
+            if (shapes.Count > 128)
+                shapes.Clear();
+            shape = ft.BuildGeometry(new Point());
+            shape.Freeze();
+            shapes[ft] = shape;
+        }
+
+        d.PushTransform(new TranslateTransform(point.X, point.Y));
+        PaintGlyph(d, shape, l != null, progress, Height);
+        d.Pop();
+    }
+
+    double lineEnd, scrollX, scrollAt;
+    Line scrollLine, measured;
+    int scrollGen;
+    FormattedText measuredFont;
+    double[] edges;
+    double Sweep(Line line, string text, double z, FormattedText ft, double time)
+    {
+        if (measured != line || measuredFont != ft)
+        {
+            measured = line;
+            measuredFont = ft;
+            edges = new double[line.words.Count * 2];
+            for (int k = 0; k < line.words.Count; k++)
+            {
+                var word = line.words[k];
+                edges[k * 2] = Label(text.Substring(0, word.Item3), z).WidthIncludingTrailingWhitespace;
+                edges[k * 2 + 1] = Label(text.Substring(0, word.Item3 + word.Item4), z).WidthIncludingTrailingWhitespace;
+            }
+        }
+
+        double end = 0;
+        for (int k = 0; k < line.words.Count; k++)
+        {
+            var w = line.words[k];
+            if (w.Item2 <= 0 || w.Item4 == 0)
+                continue;
+            if (time <= w.Item1)
+                return end;
+            if (time < w.Item1 + w.Item2)
+                return edges[k * 2] + (edges[k * 2 + 1] - edges[k * 2]) * (time - w.Item1) / w.Item2;
+            end = edges[k * 2 + 1];
+        }
+
+        return end;
+    }
+
+    protected override void OnRender(DrawingContext d)
+    {
+        base.OnRender(d);
+        lastPaint = Now();
+        dirty = hint + color + font + size + bg + back + adjust + version + lines.Count;
+        if (HideBoard)
+            return;
+        var b = Ink(B("glassArt") && art != null ? Tone(-65) : back);
+        b.Opacity = Gaming("hideGlass") ? 0 : B("glass") ? (bg == 0 ? 52 : bg) / 100.0 : Shade(pointerClock.ElapsedMilliseconds);
+        d.DrawRoundedRectangle(b, null, new Rect(0, 0, Width, Height), 22, 22);
+        d.PushClip(new RectangleGeometry(new Rect(14, 0, Width - 28, Height)));
+        double t = (demo ? Now() % (lines.Count == 0 ? 6500 : lines.Last().t + 3400) : Pos()) + Effective;
+        if (mode == "切换曲目" && !demo && !pausedHidden)
+        {
+            Draw(d, Caption, 25, Height / 2, null, 0);
+            d.Pop();
+            return;
+        }
+
+        int i = lines.FindLastIndex(a => a.t <= t);
+        var current = i < 0 ? null : lines[i];
+        var next = i + 1 < lines.Count ? lines[i + 1] : null;
+        paintedLine = current;
+        previousT = t;
+        lineEnd = next == null ? (current == null ? 0 : current.t + 5000) : next.t;
+        if (WaveEnabled)
+            PaintWave(d);
+        if (B("info") && !Gaming("hideInfo"))
+            PaintInfo(d);
+        if (!pausedHidden && !(lines.Count == 0 && B("info") && InfoPosition == 2 && !Gaming("hideInfo")))
+        {
+            d.PushClip(new RectangleGeometry(new Rect(0, InfoTop, Width, Math.Max(1, Height - InfoHeight))));
+            PaintRows(d, i, t);
+            d.Pop();
+        }
+
+        d.Pop();
+    }
+}

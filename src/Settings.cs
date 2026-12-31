@@ -1,0 +1,260 @@
+﻿using System;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using System.Linq;
+
+partial class Luma
+{
+    Window panel;
+    string mode = "等待播放器";
+    CloudTime clock;
+    double retry = -1;
+    bool connecting;
+    async void Connect()
+    {
+        if (connecting || Now() < retry)
+            return;
+        connecting = true;
+        try
+        {
+            var c = await System.Threading.Tasks.Task.Run(() => new CloudTime());
+            if (B("noDirect") || !IsLoaded)
+            {
+                c.Dispose();
+                return;
+            }
+            if (clock != null)
+                clock.Dispose();
+            clock = c;
+            retry = Now() + 5000;
+        }
+        finally
+        {
+            connecting = false;
+        }
+    }
+
+    void Settings()
+    {
+        if (panel != null)
+        {
+            panel.WindowState = WindowState.Normal;
+            panel.Activate();
+            return;
+        }
+
+        using (var stream = typeof(Luma).Assembly.GetManifestResourceStream("Panel.xaml"))
+            panel = (Window)System.Windows.Markup.XamlReader.Load(stream);
+        panel.Icon = Icon;
+        panel.Height = Math.Min(panel.Height, SystemParameters.WorkArea.Height);
+        Func<string, TextBlock> text = n => (TextBlock)panel.FindName(n);
+        Func<string, Slider> bar = n => (Slider)panel.FindName(n);
+        Action<string, Action> click = (name, act) => ((Button)panel.FindName(name)).Click += (s, e) =>
+        {
+            act();
+            RefreshPreview();
+            InvalidateVisual();
+            Save();
+        };
+        Action<string, string, double, string, Action<double>> slide = (name, cap, initial, suffix, set) =>
+        {
+            var b = bar(name);
+            b.Value = initial;
+            text(cap).Text = Math.Round(initial) + suffix;
+            b.ValueChanged += (s, e) =>
+            {
+                text(cap).Text = b.Value + suffix;
+                set(b.Value);
+                RefreshPreview();
+                InvalidateVisual();
+            };
+        };
+        bar("WidthBar").Maximum = Math.Max(1050, SystemParameters.WorkArea.Width);
+        slide("WidthBar", "WidthValue", Width, " px", x =>
+        {
+            Left += (Width - x) / 2;
+            Width = x;
+            ResizeLyrics();
+        });
+        slide("SizeBar", "SizeValue", size, "", x =>
+        {
+            size = (int)x;
+            ResizeLyrics();
+        });
+        slide("OpacityBar", "OpacityValue", bg == 0 ? 52 : Math.Max(15, Math.Min(88, bg)), " %", x => bg = (int)x);
+        slide("Delay", "DelayValue", adjust, " ms", x =>
+        {
+            adjust = x;
+            generation++;
+        });
+        click("Move", () =>
+        {
+            Lock(false);
+            panel.Close();
+            Activate();
+        });
+        click("TryRows", Preview);
+        click("Home", () =>
+        {
+            Center();
+            bar("WidthBar").Value = Width;
+        });
+        click("Pin", () => Lock(true));
+        click("Zero", () => bar("Delay").Value = 0);
+        click("ImportFile", Import);
+        click("FontPick", () =>
+        {
+            ChooseFont();
+            bar("SizeBar").Value = size;
+            ResizeLyrics();
+        });
+        Action colors = () =>
+        {
+            ((System.Windows.Shapes.Ellipse)panel.FindName("Dot")).Fill = Ink(color);
+            ((System.Windows.Shapes.Ellipse)panel.FindName("DotBg")).Fill = Ink(back);
+        };
+        colors();
+        click("Tint", () =>
+        {
+            Pick(false);
+            colors();
+        });
+        click("Backdrop", () =>
+        {
+            Pick(true);
+            bar("OpacityBar").Value = bg;
+            colors();
+        });
+        var nav = (ListBox)panel.FindName("Navigation");
+        var pages = sections;
+        nav.SelectionChanged += (s, e) =>
+        {
+            int n = nav.SelectedIndex;
+            if (n < 0)
+                return;
+            for (int j = 0; j < pages.Length; j++)
+                ((StackPanel)panel.FindName("Page" + j)).Visibility = j == n ? Visibility.Visible : Visibility.Collapsed;
+            preview.Visibility = n == 1 ? Visibility.Visible : Visibility.Collapsed;
+            text("PageTitle").Text = pages[n];
+            ((ScrollViewer)panel.FindName("Viewer")).ScrollToTop();
+        };
+        Studio();
+        AddMotion(panel, nav);
+        slide("Rows", "RowsValue", rows, " 行", x =>
+        {
+            rows = (int)x;
+            ResizeLyrics();
+        });
+        slide("Spacing", "SpacingValue", gap, " px", x =>
+        {
+            gap = (int)x;
+            ResizeLyrics();
+        });
+        slide("Roll", "RollValue", transition, " ms", x => transition = (int)x);
+        var net = (CheckBox)panel.FindName("Network");
+        net.IsChecked = online;
+        net.Click += (s, e) =>
+        {
+            online = net.IsChecked == true;
+            if (key != "")
+                LoadTrack(0);
+            Save();
+        };
+        var assist = (CheckBox)panel.FindName("AudioAssist");
+        assist.IsChecked = audioAssist;
+        assist.Click += (s, e) =>
+        {
+            audioAssist = assist.IsChecked == true;
+            quietSince = -1;
+            peak = -1;
+            if (!audioAssist)
+                meter.Dispose();
+            Save();
+        };
+        var timer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(150)
+        };
+        var playerRefresh = BindPlayers();
+        BindVoice();
+        var sync = BindCalibration();
+        Action refresh = () =>
+        {
+            RefreshStudio();
+            playerRefresh();
+            sync();
+            ShowVoice();
+            text("PeakStatus").Text = !audioAssist ? "关闭" : mode != "网易云直读" ? "等待直读" : peak < 0 ? "无电平数据" : held ? "暂停推算" : peak < .0001 ? "静音" : "检测到声音";
+            text("Track").Text = demo ? "逐词预览" : key == "" ? WaitingPlayer : title;
+            text("Singer").Text = demo ? "浮光歌词" : key == "" ? "播放音乐后自动识别" : artist;
+            text("TryRowsLabel").Text = demo ? "返回播放" : "预览滚动";
+            text("State").Text = demo ? "预览模式" : mode;
+            text("LyricFormat").Text = lines.Count == 0 ? "未加载" : B("plain") ? "逐行歌词" : lines.Any(l => l.words.Count > 0) ? "逐词高亮" : UniformSweep ? "均匀高亮" : "逐行歌词";
+            text("LockState").Text = locked ? "已锁定" : "可拖动";
+            ((Button)panel.FindName("Move")).Visibility = locked ? Visibility.Visible : Visibility.Collapsed;
+            ((Button)panel.FindName("Pin")).Visibility = locked ? Visibility.Collapsed : Visibility.Visible;
+            text("Playback").Text = demo ? "预览中" : key == "" ? "待机" : held ? "缓冲中" : speed > 0 ? "播放中" : "已暂停";
+            ((System.Windows.Shapes.Ellipse)panel.FindName("PlayDot")).Opacity = demo || speed > 0 ? 1 : .35;
+        };
+        var whole = text("Time");
+        var fraction = text("Fraction");
+        long last = -1;
+        // Sample the player clock on presentation frames, even when no lyric needs repainting.
+        EventHandler tick = (s, e) =>
+        {
+            if (!whole.IsVisible || panel.WindowState == WindowState.Minimized)
+                return;
+            double ms = demo ? Now() % (lines.Count == 0 ? 6500 : lines.Last().t + 3400) : key == "" ? 0 : Pos();
+            long cs = (long)(Math.Max(0, ms) / 10);
+            if (cs == last)
+                return;
+            long sec = cs / 100;
+            if (last < 0 || sec != last / 100)
+                whole.Text = (sec / 60).ToString("00") + ":" + (sec % 60).ToString("00");
+            fraction.Text = Fractions[cs % 100];
+            last = cs;
+        };
+        timer.Tick += (s, e) => refresh();
+        panel.Closed += (s, e) =>
+        {
+            CompositionTarget.Rendering -= tick;
+            timer.Stop();
+            mediaState = waveState = gameState = translationHint = null;
+            swatch = null;
+            waveView = null;
+            preview = null;
+            updateType = null;
+            group = null;
+            repaintDots = null;
+            updateLabel = null;
+            checkButton = installButton = null;
+            panel = null;
+            Save();
+        };
+        refresh();
+        timer.Start();
+        panel.Show();
+        CompositionTarget.Rendering += tick;
+        tick(null, null);
+    }
+
+    static readonly string[] Fractions = Enumerable.Range(0, 100).Select(i => "." + i.ToString("00")).ToArray();
+    void ChooseFont()
+    {
+        using (var d = new System.Windows.Forms.FontDialog
+        {
+            Font = new System.Drawing.Font(font, size * .75f),
+            MinSize = 12,
+            MaxSize = 51
+        }
+
+        )
+            if (d.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+            {
+                font = d.Font.Name;
+                size = (int)(d.Font.Size / .75);
+            }
+    }
+}

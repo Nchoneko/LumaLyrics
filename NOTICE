@@ -1,0 +1,8 @@
+Luma Lyrics / 浮光歌词
+Copyright 2026 Luma Lyrics contributors
+
+Original contributions are distributed under the Apache License, Version 2.0.
+The NetEase playback position adapter in src/CloudTime.cs adapts work
+from AF-Media-Bar, Copyright (c) 2026 AmorFate (MIT).
+See licenses/AF-Media-Bar.txt and docs/THIRD_PARTY.md.
+The project is independent of all referenced music players and services.
