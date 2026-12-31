@@ -107,7 +107,7 @@ partial class Luma : Window
     [STAThread]
     static void Main()
     {
-        System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)0; // OS TLS defaults
+        System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.Tls12;
         var app = new Application();
         if (Environment.GetCommandLineArgs().Contains("--test"))
         {
