@@ -33,7 +33,7 @@ try {
     $options = @('/nologo','/codepage:65001','/optimize+','/target:winexe','/platform:x64',
         "/out:$exe",'/win32icon:assets\Luma.ico','/resource:assets\Luma.ico,Luma.ico',
         '/resource:src\Panel.xaml,Panel.xaml','/resource:licenses\AF-Media-Bar.txt,AF-LICENSE.txt',
-        '/resource:LICENSE,LICENSE','/resource:NOTICE,NOTICE')
+        '/resource:CHANGELOG.md,CHANGELOG.md','/resource:LICENSE,LICENSE','/resource:NOTICE,NOTICE')
     $options += $references | ForEach-Object { "/r:$_" }
     $manifest = "$obj\VoiceFiles.cs"
     $payload = @()

@@ -92,20 +92,32 @@ partial class Luma
         return pieces;
     }
 
+    IList<Line> wrapSource;
+    Tuple<double, int, string, int, int, int, int> wrapMetrics;
+    double wrapExtra;
     double LayoutHeight(IList<Line> sourceLines, double width, int count, bool bilingual)
     {
         double extra = 0;
         if (N("fit", 0) == 2)
         {
             double limit = Math.Max(1, width - 60) * 100 / N("scale", 100);
-            foreach (var l in sourceLines)
+            var metrics = Tuple.Create(limit, size, font, N("weight", 700), gap, N("scale", 100), sourceLines.Count);
+            if (sourceLines == wrapSource && metrics.Equals(wrapMetrics))
+                extra = wrapExtra;
+            else
             {
-                if (string.IsNullOrWhiteSpace(l.s) || Label(l.s, size).WidthIncludingTrailingWhitespace <= limit)
-                    continue;
-                var parts = BreakText(l.s, limit);
-                extra = Math.Max(extra, parts.Sum(p => p.text.Height) * N("scale", 100) / 100.0 - Step + gap);
-                if (extra >= 3 * Step)
-                    break;
+                foreach (var l in sourceLines)
+                {
+                    if (string.IsNullOrWhiteSpace(l.s) || Label(l.s, size).WidthIncludingTrailingWhitespace <= limit)
+                        continue;
+                    var parts = BreakText(l.s, limit);
+                    extra = Math.Max(extra, parts.Sum(p => p.text.Height) * N("scale", 100) / 100.0 - Step + gap);
+                    if (extra >= 3 * Step)
+                        break;
+                }
+                wrapExtra = extra;
+                wrapMetrics = metrics;
+                wrapSource = sourceLines;
             }
         }
 

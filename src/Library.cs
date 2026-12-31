@@ -43,7 +43,7 @@ partial class Luma
             try
             {
                 var candidate = Line.Parse(tr);
-                int hits = original.Count(l => FindTranslation(candidate, l) != "");
+                int hits = PairTranslations(original, candidate).Count;
                 if (hits > score)
                 {
                     score = hits;
@@ -71,9 +71,26 @@ partial class Luma
         }
     }
 
+    List<Line> mappedLyrics, mappedTranslations;
+    Dictionary<Line, string> pairsByLine;
+    int mappedCount, mappedTrCount;
+    Dictionary<Line, string> TranslationMap()
+    {
+        if (mappedLyrics != lines || mappedTranslations != translations ||
+            mappedCount != lines.Count || mappedTrCount != translations.Count)
+        {
+            mappedLyrics = lines;
+            mappedTranslations = translations;
+            mappedCount = lines.Count;
+            mappedTrCount = translations.Count;
+            pairsByLine = PairTranslations(lines, translations);
+        }
+        return pairsByLine;
+    }
+
     int MatchedRows()
     {
-        return lines.Count(l => Translation(l) != "");
+        return TranslationMap().Count;
     }
 
     string TranslationStatus()
@@ -95,13 +112,13 @@ partial class Luma
         return "未找到同步译文，可导入带时间戳的译文";
     }
 
-    async void EnsureTranslation()
+    async void EnsureTranslation(bool force = false)
     {
         if (!B("translate") || demo || offline || !online || B("noNetease") || key == "" || lines.Count == 0 || translationJob == version)
             return;
         int n = version;
         string path = PathFor(key);
-        if (File.Exists(path + ".translation") || MatchedRows() > 0)
+        if (File.Exists(path + ".translation") || (!force && MatchedRows() > 0))
             return;
         translationJob = n;
         translationStatus = "";
@@ -130,7 +147,7 @@ partial class Luma
             }
 
             var candidate = Line.Parse(pair[1]);
-            if (!lines.Any(l => FindTranslation(candidate, l) != ""))
+            if (PairTranslations(lines, candidate).Count == 0)
             {
                 translationStatus = "译文时间轴与原文不匹配";
                 return;
@@ -143,7 +160,7 @@ partial class Luma
             {
                 var target = TranslationFile(path);
                 Directory.CreateDirectory(Path.GetDirectoryName(target));
-                File.WriteAllText(target, pair[1]);
+                StoreText(target, pair[1]);
             }
             catch
             {
@@ -185,18 +202,36 @@ partial class Luma
         return "";
     }
 
-    async Task<string> ReadLyrics(string path, double duration, bool refresh, int n)
+    static List<Line> CachedLyrics(string[] paths)
+    {
+        foreach (string path in paths)
+        {
+            if (!File.Exists(path)) continue;
+            try
+            {
+                var parsed = Line.Parse(File.ReadAllText(path));
+                if (parsed.Any(x => !string.IsNullOrWhiteSpace(x.s))) return parsed;
+            }
+            catch (FormatException) { }
+            catch (OverflowException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return null;
+    }
+
+    async Task<List<Line>> ReadLyrics(string path, double duration, bool refresh, int n)
     {
         string manual = path + ".manual", cacheDir = Path.Combine(dir, "Matched");
         string file = Path.Combine(cacheDir, Path.GetFileName(path));
-        if (!refresh && File.Exists(manual))
-            return File.ReadAllText(manual);
-        if (!refresh && File.Exists(file))
-            return File.ReadAllText(file);
-        if (!refresh && File.Exists(path))
-            return File.ReadAllText(path);
+        if (!refresh)
+        {
+            var cached = await Task.Run(() => CachedLyrics(new[] { manual, file, path }));
+            if (n != version) return new List<Line>();
+            if (cached != null) return cached;
+        }
         if (!online || offline)
-            return "";
+            return new List<Line>();
         string song = title, singer = artist;
         if (B("clean"))
             song = Regex.Replace(song, @"\s*[\(（【\[].*?[\)）】\]]", "").Trim();
@@ -212,36 +247,99 @@ partial class Luma
         bool first = N("order", 0) != 1;
         string raw = N("order", 0) == 2 ? await CxLookup(song, singer) : "";
         if (n != version || !online)
-            return "";
+            return new List<Line>();
         if (raw == "")
             raw = first ? await Lookup(song, singer, duration) : await LrcLookup(song, singer, duration);
         if (n != version || !online)
-            return "";
+            return new List<Line>();
         if (string.IsNullOrWhiteSpace(raw))
             raw = first ? await LrcLookup(song, singer, duration) : await Lookup(song, singer, duration);
         if (n == version && string.IsNullOrWhiteSpace(raw) && N("order", 0) != 2)
             raw = await CxLookup(song, singer);
-        if (n != version || string.IsNullOrWhiteSpace(raw))
-            return "";
-        var pair = raw.Split(new[] { separator }, StringSplitOptions.None);
+        if (n != version || !online || string.IsNullOrWhiteSpace(raw))
+            return new List<Line>();
+        return Line.Parse(CommitLyrics(path, raw, refresh));
+    }
+
+    static bool Usable(string raw)
+    {
+        return !string.IsNullOrWhiteSpace(raw) && Line.Parse(raw).Any(x => !string.IsNullOrWhiteSpace(x.s));
+    }
+
+    static void StoreText(string path, string text)
+    {
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            Directory.CreateDirectory(cacheDir);
-            File.WriteAllText(file, pair[0]);
-            if (pair.Length > 1 && !string.IsNullOrWhiteSpace(pair[1]))
-                File.WriteAllText(file + ".tr", pair[1]);
+            File.WriteAllText(temp, text);
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+
+    static readonly Regex cacheName = new Regex(@"^(?:[A-F0-9]{64}|[A-F0-9]{2}(?:-[A-F0-9]{2}){31})\.lrc$", RegexOptions.IgnoreCase);
+    static void TrimCache(string folder, int limit, string current)
+    {
+        var files = new DirectoryInfo(folder).GetFiles("*.lrc")
+            .Where(x => cacheName.IsMatch(x.Name) && !x.FullName.Equals(current, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(x => x.LastWriteTimeUtc).Skip(limit - 1);
+        foreach (var old in files)
+        {
+            File.Delete(old.FullName);
+            File.Delete(old.FullName + ".tr");
+        }
+    }
+
+    string CommitLyrics(string path, string raw, bool refresh)
+    {
+        var pair = raw.Split(new[] { separator }, StringSplitOptions.None);
+        if (!Usable(pair[0])) return "";
+        string folder = Path.Combine(dir, "Matched");
+        string file = Path.Combine(folder, Path.GetFileName(path));
+        string manual = path + ".manual";
+        string backup = file + "." + Guid.NewGuid().ToString("N") + ".old";
+        bool originalSaved = false, trSaved = false, written = false;
+        try
+        {
+            Directory.CreateDirectory(folder);
+            if (File.Exists(file + ".tr"))
+            {
+                File.Move(file + ".tr", backup + ".tr");
+                trSaved = true;
+            }
+            if (File.Exists(file))
+            {
+                File.Copy(file, backup);
+                originalSaved = true;
+            }
+            StoreText(file, pair[0]);
+            written = true;
+            if (pair.Length > 1 && Usable(pair[1])) StoreText(file + ".tr", pair[1]);
+            // Do not deactivate a manual import until the complete replacement is readable.
             if (refresh && File.Exists(manual))
                 File.Move(manual, manual + "." + DateTime.UtcNow.Ticks);
-            foreach (var old in new DirectoryInfo(cacheDir).GetFiles("*.lrc").Where(x => Regex.IsMatch(x.Name, @"^[A-F0-9]{64}\.lrc$")).OrderByDescending(x => x.LastWriteTimeUtc).Skip(N("limit", 200)))
-            {
-                File.Delete(old.FullName);
-                File.Delete(old.FullName + ".tr");
-            }
         }
         catch
         {
+            if (written)
+            {
+                if (originalSaved) File.Replace(backup, file, null);
+                else File.Delete(file);
+                File.Delete(file + ".tr");
+            }
+            if (trSaved) File.Move(backup + ".tr", file + ".tr");
+            if (originalSaved && !written) File.Delete(backup);
+            return refresh ? "" : pair[0];
         }
-
+        try
+        {
+            if (trSaved) File.Delete(backup + ".tr");
+            if (originalSaved) File.Delete(backup);
+            TrimCache(folder, N("limit", 200), file);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
         return pair[0];
     }
 
@@ -267,27 +365,34 @@ partial class Luma
 
     string Translation(Line line)
     {
-        return FindTranslation(translations, line);
+        string text;
+        return TranslationMap().TryGetValue(line, out text) ? text : "";
     }
 
-    static string FindTranslation(List<Line> translations, Line line)
+    // Both inputs are sorted. Consume each translation at most once, in time order.
+    static Dictionary<Line, string> PairTranslations(List<Line> original, List<Line> translated)
     {
-        if (translations.Count == 0 || string.IsNullOrWhiteSpace(line.s))
-            return "";
-        int first = 0, last = translations.Count;
-        while (first < last)
+        var result = new Dictionary<Line, string>();
+        int i = 0, j = 0;
+        while (i < original.Count && j < translated.Count)
         {
-            int mid = (first + last) / 2;
-            if (translations[mid].t < line.t)
-                first = mid + 1;
-            else
-                last = mid;
+            Line a = original[i], b = translated[j];
+            if (string.IsNullOrWhiteSpace(a.s) || a.t < b.t - 450) { i++; continue; }
+            if (string.IsNullOrWhiteSpace(b.s) || b.t < a.t - 450) { j++; continue; }
+            double gap = Math.Abs(a.t - b.t);
+            if (i + 1 < original.Count && !string.IsNullOrWhiteSpace(original[i + 1].s) &&
+                Math.Abs(original[i + 1].t - b.t) < gap &&
+                (j + 1 == translated.Count || translated[j + 1].t > original[i + 1].t + 450))
+            { i++; continue; }
+            if (j + 1 < translated.Count && !string.IsNullOrWhiteSpace(translated[j + 1].s) &&
+                Math.Abs(translated[j + 1].t - a.t) < gap &&
+                (i + 1 == original.Count || original[i + 1].t > translated[j + 1].t + 450))
+            { j++; continue; }
+            if (a.s.Trim() != b.s.Trim()) result[a] = b.s.Trim();
+            i++;
+            j++;
         }
-
-        if (first == translations.Count || first > 0 && Math.Abs(translations[first - 1].t - line.t) < Math.Abs(translations[first].t - line.t))
-            first--;
-        var tr = translations[first];
-        return Math.Abs(tr.t - line.t) <= 450 && tr.s.Trim() != line.s.Trim() ? tr.s.Trim() : "";
+        return result;
     }
 
     void ImportTranslation()
@@ -309,7 +414,7 @@ partial class Luma
         var list = Line.Parse(raw);
         if (list.Count == 0)
             throw new Exception("译文需包含时间戳。");
-        File.WriteAllText(PathFor(id) + ".translation", raw);
+        StoreText(PathFor(id) + ".translation", raw);
         translations = list;
         translationStatus = "";
         Put("translate", "1");

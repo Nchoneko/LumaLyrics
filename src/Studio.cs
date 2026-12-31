@@ -411,13 +411,7 @@ partial class Luma
                 return;
             }
 
-            if (MatchedRows() > 0)
-            {
-                MessageBox.Show("当前歌曲已匹配译文。");
-                return;
-            }
-
-            EnsureTranslation();
+            EnsureTranslation(true);
         });
         Btn(trTools, "导入译文", ImportTranslation);
         updateType += () => trTools.Visibility = B("translate") ? Visibility.Visible : Visibility.Collapsed;

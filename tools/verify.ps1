@@ -21,6 +21,7 @@ try {
             if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash "$base\$file").Hash) { throw "Executable mismatch" }
         } finally { $stream.Dispose() }
         $asm = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Resolve-Path "$base\$file").Path))
+        if ($asm.GetManifestResourceNames() -notcontains 'CHANGELOG.md') { throw 'Missing embedded changelog' }
         if ($asm.GetManifestResourceNames() -match '(onnx|LumaVoice|\.dll$)') { throw 'Unexpected voice resources' }
         Write-Host "Standard package $v verified"
     } finally { $zip.Dispose() }

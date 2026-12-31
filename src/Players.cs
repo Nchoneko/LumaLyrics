@@ -67,6 +67,7 @@ partial class Luma
         lines.Clear();
         titleRow = false;
         title = artist = source = "";
+        nextSessionPoll = 0;
         lastInfo = -1000;
         retry = -1;
         pendingUntil = 0;

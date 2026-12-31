@@ -26,6 +26,8 @@ class Line
     public double t;
     public string s = "";
     public List<Tuple<double, double, int, int>> words = new List<Tuple<double, double, int, int>>();
+    int tail = -1;
+    double tailTime;
     static double Stamp(Match m)
     {
         return int.Parse(m.Groups[1].Value) * 60000 + double.Parse(m.Groups[2].Value, G.InvariantCulture) * 1000;
@@ -81,14 +83,27 @@ class Line
                     i = m.Index + m.Length;
                 }
 
+                if (marks.Count > 0 && i < body.Length && !string.IsNullOrWhiteSpace(body.Substring(i)))
+                {
+                    l.tail = l.s.Length;
+                    l.tailTime = start;
+                }
                 l.s += body.Substring(i);
                 all.Add(l);
             }
         }
 
         double shift = offset.Success ? double.Parse(offset.Groups[1].Value) : 0;
-        foreach (var l in all)
+        all = all.OrderBy(x => x.t).ToList();
+        for (int index = 0; index < all.Count; ++index)
         {
+            var l = all[index];
+            if (l.tail >= 0)
+            {
+                double until = index + 1 < all.Count ? all[index + 1].t : l.tailTime + 900;
+                double duration = Math.Max(1, Math.Min(2200, until - l.tailTime));
+                l.words.Add(Tuple.Create(l.tailTime, duration, l.tail, l.s.Length - l.tail));
+            }
             l.t -= shift;
             for (int j = 0; j < l.words.Count; j++)
             {
@@ -97,13 +112,13 @@ class Line
             }
         }
 
-        return all.OrderBy(x => x.t).ToList();
+        return all;
     }
 }
 
 partial class Luma : Window
 {
-    internal const string ReleaseVersion = "0.0.6";
+    internal const string ReleaseVersion = "0.0.7";
     [STAThread]
     static void Main()
     {
@@ -289,6 +304,16 @@ partial class Luma : Window
         return "";
     }
 
+    static bool ArtistMatches(string expected, string actual)
+    {
+        if (string.IsNullOrWhiteSpace(expected)) return true;
+        if (string.IsNullOrWhiteSpace(actual)) return false;
+        if (Clean(expected) == Clean(actual)) return true;
+        const string split = @"(?i)\s*(?:[,，、;/&＆]|\s+(?:feat\.?|ft\.?|featuring)\s+)\s*";
+        var names = Regex.Split(expected, split).Select(Clean).Where(x => x.Length != 0);
+        return names.Intersect(Regex.Split(actual, split).Select(Clean)).Any();
+    }
+
     async Task<string> LrcLookup(string title, string artist, double duration)
     {
         if (B("noLrc") || !online || offline)
@@ -297,8 +322,16 @@ partial class Luma : Window
         {
             dynamic results = await Json("https://lrclib.net/api/search?track_name=" + Uri.EscapeDataString(title) + "&artist_name=" + Uri.EscapeDataString(artist));
             foreach (dynamic item in results)
-                if (item["syncedLyrics"] != null && Clean(item["trackName"]) == Clean(title) && (duration <= 0 || Math.Abs((double)item["duration"] * 1000 - duration) < 5000))
-                    return item["syncedLyrics"];
+            {
+                var row = item as IDictionary<string, object>;
+                if (row == null || !row.ContainsKey("syncedLyrics") || !row.ContainsKey("trackName") ||
+                    Clean(Convert.ToString(row["trackName"])) != Clean(title) ||
+                    !ArtistMatches(artist, row.ContainsKey("artistName") ? row["artistName"] as string : null)) continue;
+                if (duration > 0 && (!row.ContainsKey("duration") ||
+                    Math.Abs(Convert.ToDouble(row["duration"]) * 1000 - duration) >= 5000)) continue;
+                string raw = row["syncedLyrics"] as string;
+                if (Usable(raw)) return raw;
+            }
         }
         catch
         {
@@ -355,32 +388,41 @@ partial class Luma : Window
         translationStatus = "";
         var previous = lines;
         var priorTranslations = translations;
-        lines = new List<Line>();
-        translations = new List<Line>();
+        if (!refresh)
+        {
+            lines = new List<Line>();
+            translations = new List<Line>();
+        }
         hint = Caption + "   ·   匹配歌词中";
         try
         {
             var path = PathFor(key);
-            string raw = await ReadLyrics(path, duration, refresh, n);
+            var parsed = await ReadLyrics(path, duration, refresh, n);
             if (n != version)
                 return;
-            lines = Line.Parse(raw);
+            if (refresh && parsed.Count == 0) throw new InvalidDataException();
+            translations = new List<Line>();
+            lines = parsed;
             SplitBilingual();
             DetectTitle();
-            ReadTranslations(path);
+            if (lines.Count > 0) ReadTranslations(path);
+            else ResizeLyrics();
             EnsureTranslation();
             InvalidateVisual();
         }
         catch
         {
-        }
-
-        if (n == version && refresh && lines.Count == 0)
-        {
+            if (n != version) return;
+            if (!refresh)
+            {
+                hint = Caption + "   ·   右键导入歌词";
+                ResizeLyrics();
+                return;
+            }
             lines = previous;
             translations = priorTranslations;
             DetectTitle();
-            InvalidateVisual();
+            ResizeLyrics();
             if (panel != null)
                 MessageBox.Show(panel, "没有找到新的匹配，已保留原歌词。");
         }
@@ -418,9 +460,19 @@ partial class Luma : Window
         return anchor + dt * speed + correction * (1 - Math.Exp(-dt / 180));
     }
 
+    double timelineStamp;
     void Sync(double p, double updated, double rate, bool reset)
     {
         double now = Now(), old = Pos();
+        // Only SMTC provides a sample timestamp. The direct clock is polled locally.
+        if (reset) timelineStamp = 0;
+        if (mode == "系统时间轴" && updated > 0)
+        {
+            if (updated < timelineStamp && rate == speed) return;
+            if (updated > timelineStamp && p == rawPos && rate == speed && rate > 0)
+                reset = true;
+            timelineStamp = Math.Max(timelineStamp, updated);
+        }
         if (!reset && p == rawPos && rate > 0 && held)
             return;
         if (!reset && p == rawPos && rate == speed)
@@ -444,8 +496,9 @@ partial class Luma : Window
         held = false;
         double age = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - updated;
         double target = p + (age >= 0 && age < (reset ? 3600000 : 1500) ? age * rate : 0);
-        if (!reset && p == rawPos && rate != speed)
+        if (!reset && p == rawPos && rate != speed && mode != "网易云直读")
             target = old;
+        if (mode == "网易云直读" && rate != speed) reset = true;
         double delta = target - old;
         // Stale forward samples must not rewind the animation during normal playback.
         if (!reset && rate > 0 && speed > 0 && mode == "网易云直读" && p >= rawPos && delta < -130 && delta > -650)
@@ -476,6 +529,30 @@ partial class Luma : Window
     }
 
     bool busy, demo;
+    double nextSessionPoll, directRate;
+    void SamplePlayback()
+    {
+        if (selfTesting || demo) return;
+        double now = Now();
+        bool direct = mode == "网易云直读" && clock != null && !B("noDirect");
+        if (direct && (busy || now < nextSessionPoll))
+        {
+            double p = clock.Get();
+            if (p >= 0)
+            {
+                if (Math.Abs(p - Pos()) > 1000)
+                {
+                    lastInfo = -1000;
+                    nextSessionPoll = 0;
+                }
+                Sync(p, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), directRate, false);
+            }
+            else nextSessionPoll = 0;
+        }
+        if (busy || now < nextSessionPoll) return;
+        nextSessionPoll = now + (direct ? 90 : key == "" ? 180 : 0);
+        Poll();
+    }
     string source = "";
     double pendingUntil, previousPosition;
     async void Poll()
@@ -557,6 +634,7 @@ partial class Luma : Window
                 quietSince = -1;
             bool active = play.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
             double rate = active ? (play.PlaybackRate ?? 1) : 0;
+            directRate = rate;
             string nextMode = p >= 0 ? "网易云直读" : time.EndTime > time.StartTime || time.Position.TotalSeconds > 0 ? "系统时间轴" : "估算 · 无进度";
             if (change)
                 LoadTrack((time.EndTime - time.StartTime).TotalMilliseconds);
@@ -573,11 +651,12 @@ partial class Luma : Window
             pendingUntil = 0;
             if (p >= 0 && !change && Math.Abs(p - Pos()) > 1000)
                 lastInfo = -1000;
-            if (p >= 0)
-                Sync(p, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), rate, change || mode != nextMode);
-            else
-                Sync((time.Position - time.StartTime).TotalMilliseconds, time.LastUpdatedTime.ToUnixTimeMilliseconds(), rate, change || mode != nextMode);
+            bool resetClock = change || mode != nextMode;
             mode = nextMode;
+            if (p >= 0)
+                Sync(p, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), rate, resetClock);
+            else
+                Sync((time.Position - time.StartTime).TotalMilliseconds, time.LastUpdatedTime.ToUnixTimeMilliseconds(), rate, resetClock);
         }
         catch
         {
@@ -665,7 +744,7 @@ partial class Luma : Window
             ResizeLyrics();
             if (id != "" && !demo)
             {
-                File.WriteAllText(PathFor(id) + ".manual", raw);
+                StoreText(PathFor(id) + ".manual", raw);
                 ReadTranslations(PathFor(id));
                 EnsureTranslation();
                 ResetVoice(true);
@@ -690,6 +769,7 @@ partial class Luma : Window
         retry = -1;
         demo = !demo;
         watch.Restart();
+        nextSessionPoll = 0;
         lastInfo = -1000;
         lines = Line.Parse(demo ? "[0,3200](0,600,0)浮(600,500,0)光(1100,600,0)  ·  (1700,700,0)桌面(2400,800,0)歌词\n[3200,3000](3200,800,0)逐词(4000,800,0)点亮(4800,700,0)每一(5500,700,0)刻\n[6400,2400](6400,1200,0)前后歌词(7600,1200,0)平滑滚动\n[8800,2400](8800,1200,0)悬停一秒(10000,1200,0)显示操作\n[11200,2400](11200,1200,0)自由移动(12400,1200,0)锁定穿透" : "");
         ResizeLyrics();
@@ -811,9 +891,19 @@ partial class Luma : Window
         }
     }
 
+    void RestoreOptions(string json)
+    {
+        var saved = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(json);
+        if (saved == null) return;
+        foreach (var pair in saved)
+            if (pair.Value != null) opts[pair.Key] = pair.Value;
+        opts["noDirect"] = V("noDirect", "1") == "0" ? "0" : "1";
+    }
+
     public Luma()
     {
         opts["noDirect"] = "1";
+        bool existingInstall = File.Exists(config);
         Directory.CreateDirectory(dir);
         Title = "浮光歌词";
         WindowStyle = WindowStyle.None;
@@ -830,7 +920,7 @@ partial class Luma : Window
             if (v.Length > 17)
                 playerChoice = v[17];
             if (v.Length > 18)
-                opts = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(v[18]) ?? opts;
+                RestoreOptions(v[18]);
             font = v[0];
             size = int.Parse(v[1]);
             color = v[2];
@@ -919,6 +1009,7 @@ partial class Luma : Window
             if (controls != null)
                 controls.Close();
             CancelVoice();
+            if (notesWindow != null) notesWindow.Close();
             if (panel != null)
                 panel.Close();
             if (clock != null)
@@ -928,7 +1019,8 @@ partial class Luma : Window
             trayImage.Dispose();
             meter.Dispose();
         };
-        var timer = new DispatcherTimer
+        // Background ticks can starve for seconds under continuous WPF composition.
+        var timer = new DispatcherTimer(DispatcherPriority.Normal)
         {
             Interval = TimeSpan.FromMilliseconds(32)
         };
@@ -936,8 +1028,7 @@ partial class Luma : Window
         {
             StageTick();
             Hover();
-            if (!selfTesting)
-                Poll();
+            SamplePlayback();
             TickVoice();
         };
         Loaded += (s, e) =>
@@ -947,7 +1038,13 @@ partial class Luma : Window
             ScheduleUpdates();
             if (!selfTesting)
                 Poll();
+            if (!selfTesting && !instanceTest)
+                Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+                {
+                    if (IsLoaded) Welcome(existingInstall);
+                }));
         };
+        Closed += (s, e) => timer.Stop();
         CompositionTarget.Rendering += (s, e) => Frame();
     }
 
@@ -1071,7 +1168,14 @@ partial class Luma : Window
             return;
         }
 
-        int i = lines.FindLastIndex(a => a.t <= t);
+        int low = 0, high = lines.Count;
+        while (low < high)
+        {
+            int mid = low + (high - low) / 2;
+            if (lines[mid].t <= t) low = mid + 1;
+            else high = mid;
+        }
+        int i = low - 1;
         var current = i < 0 ? null : lines[i];
         var next = i + 1 < lines.Count ? lines[i + 1] : null;
         paintedLine = current;

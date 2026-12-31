@@ -30,6 +30,7 @@ partial class Luma
             catch (InvalidDataException) { }
             var a = new Luma();
             if (a.online || !a.B("noDirect")) throw new Exception("privacy defaults");
+            a.ReleaseRegression();
             a.opts["bands"] = "9999";
             a.opts["waveSpeed"] = "0";
             if (a.N("bands", 96) > 160 || a.N("waveSpeed", 24) < 1) throw new Exception("invalid options");
