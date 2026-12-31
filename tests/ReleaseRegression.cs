@@ -32,6 +32,22 @@ partial class Luma
         Sync(90000, stamp - 10, 1, false);
         if (Math.Abs(Pos() - 60000) > 250) throw new Exception("repeated position or stale timeline");
         Sync(0, 0, 0, true);
+        mode = "网易云直读";
+        Sync(5000, 0, 1, true);
+        seekAt = Now() - 800;
+        at -= 210;
+        for (int sampleIndex = 1; sampleIndex <= 3; sampleIndex++)
+        {
+            at -= 50;
+            Sync(5000 + sampleIndex * 50, 0, 1, false);
+        }
+        if (Math.Abs(Pos() - rawPos) > 80) throw new Exception("direct correction");
+        Sync(16000, 0, 1, true);
+        Sync(16210, 0, 1, false);
+        if (Math.Abs(Pos() - 16210) > 80) throw new Exception("seek settling");
+        if (!IsOlder("0.0.7.0") || IsOlder(ReleaseVersion + ".0") || IsOlder("9.0.0.0"))
+            throw new Exception("instance versions");
+        Sync(0, 0, 0, true);
         mode = WaitingPlayer;
 
         string path = PathFor("regression");
@@ -52,6 +68,12 @@ partial class Luma
             throw new Exception("stale automatic translation or lost manual translation");
         if (Directory.GetFiles(folder, "*.lrc").Length != 20) throw new Exception("cache pruning");
 
+        NotifyRunning();
+        var initialNotice = runningNotice;
+        NotifyRunning();
+        if (initialNotice == null || !initialNotice.IsVisible || runningNotice != initialNotice)
+            throw new Exception("duplicate notice");
+        initialNotice.Close();
         if (!Notes().Contains("## " + ReleaseVersion + "\n")) throw new Exception("missing notes");
         Welcome(true);
         if (notesWindow == null || !notesWindow.IsVisible) throw new Exception("welcome");

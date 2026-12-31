@@ -118,7 +118,7 @@ class Line
 
 partial class Luma : Window
 {
-    internal const string ReleaseVersion = "0.0.7";
+    internal const string ReleaseVersion = "0.0.8";
     [STAThread]
     static void Main()
     {
@@ -133,35 +133,38 @@ partial class Luma : Window
             return;
         }
 
-        RunSingle(app);
-        RestartUpdated();
+        using (var handoff = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.ManualReset, InstanceName + ".Updating"))
+        {
+            if (handoff.WaitOne(0) && !IsUpdateChild())
+            {
+                AlreadyRunning("浮光歌词正在更新，请稍后再试。");
+                return;
+            }
+            RunSingle(app, handoff);
+            if (pendingUpdate != null)
+            {
+                try { RestartUpdated(); }
+                finally { handoff.Reset(); }
+            }
+        }
     }
 
     static readonly bool instanceTest = Environment.GetCommandLineArgs().Contains("--test-instance");
-    static void RunSingle(Application app)
+    static void RunSingle(Application app, System.Threading.EventWaitHandle handoff)
     {
-        string name = @"Local\LumaLyrics.Desktop." + System.Security.Principal.WindowsIdentity.GetCurrent().User.Value + (instanceTest ? ".Test" : "");
+        string name = InstanceName;
         using (var wake = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, name + ".Show"))
         using (var gate = new System.Threading.Mutex(false, name))
         {
-            bool owner;
+            bool owner = TakeInstance(gate, 0);
             try
             {
-                owner = gate.WaitOne(0);
-            }
-            catch (System.Threading.AbandonedMutexException)
-            {
-                owner = true;
-            }
-
-            if (!owner)
-            {
-                wake.Set();
-                return;
-            }
-
-            try
-            {
+                if (!instanceTest && !CheckPrevious(gate, ref owner, handoff, wake)) return;
+                if (!owner)
+                {
+                    wake.Set();
+                    return;
+                }
                 var main = new Luma();
                 if (instanceTest)
                 {
@@ -190,8 +193,8 @@ partial class Luma : Window
                         {
                             if (main.IsLoaded)
                             {
-                                main.Settings();
-                                main.panel.Activate();
+                                if (instanceTest) main.Settings();
+                                else main.NotifyRunning();
                             }
                         }));
                     }, null, System.Threading.Timeout.Infinite, false);
@@ -208,7 +211,8 @@ partial class Luma : Window
             }
             finally
             {
-                gate.ReleaseMutex();
+                if (pendingUpdate != null) handoff.Set();
+                if (owner) gate.ReleaseMutex();
             }
         }
     }
@@ -460,7 +464,8 @@ partial class Luma : Window
         return anchor + dt * speed + correction * (1 - Math.Exp(-dt / 180));
     }
 
-    double timelineStamp;
+    double timelineStamp, lagDelta;
+    int lagSamples;
     void Sync(double p, double updated, double rate, bool reset)
     {
         double now = Now(), old = Pos();
@@ -500,13 +505,23 @@ partial class Luma : Window
             target = old;
         if (mode == "网易云直读" && rate != speed) reset = true;
         double delta = target - old;
-        // Stale forward samples must not rewind the animation during normal playback.
-        if (!reset && rate > 0 && speed > 0 && mode == "网易云直读" && p >= rawPos && delta < -130 && delta > -650)
+        // A single delayed sample is common. A consistent new clock after a seek must win.
+        if (!reset && rate > 0 && speed > 0 && mode == "网易云直读" && p > rawPos &&
+            delta < -130 && delta > -650 && now - seekAt > 380)
         {
-            rawPos = p;
-            lastSample = now;
-            return;
+            lagSamples = Math.Abs(delta - lagDelta) < 85 ? lagSamples + 1 : 1;
+            lagDelta = delta;
+            if (lagSamples < 3)
+            {
+                rawPos = p;
+                lastSample = now;
+                return;
+            }
+            reset = true;
         }
+        lagSamples = 0;
+        if (mode == "网易云直读" && now - seekAt < 380 && Math.Abs(delta) > 115 && now - lastSample < 200)
+            reset = true;
 
         bool jump = reset || Math.Abs(delta) > 450 || p < rawPos - 100;
         if (jump)
@@ -1009,6 +1024,7 @@ partial class Luma : Window
             if (controls != null)
                 controls.Close();
             CancelVoice();
+            if (runningNotice != null) runningNotice.Close();
             if (notesWindow != null) notesWindow.Close();
             if (panel != null)
                 panel.Close();

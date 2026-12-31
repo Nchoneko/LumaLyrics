@@ -258,8 +258,8 @@ partial class Luma
         ShowUpdate();
         try
         {
-            if (MessageBox.Show(panel, "下载 " + release.tag_name + " 并重启浮光歌词？设置将保留，原程序会备份在同一目录。",
-                "更新浮光歌词", MessageBoxButton.OKCancel, MessageBoxImage.Information) != MessageBoxResult.OK) return;
+            if (MessageBox.Show(panel, "是否下载 " + release.tag_name + "，校验成功后自动关闭当前浮光歌词并启动新版？\n\n设置将保留，旧程序会备份在同一目录。选择“否”将继续使用当前版本。",
+                "更新浮光歌词", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             updateState = "正在下载并验证 " + release.tag_name + "…";
             ShowUpdate();
             var bytes = await DownloadUpdate(release);
