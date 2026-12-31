@@ -408,6 +408,7 @@
                   <Button Content="全局归零" DockPanel.Dock="Right" FontSize="12" Name="Zero" Padding="12,5"/>
                   <TextBlock FontSize="16" FontWeight="Bold" Text="歌词同步" VerticalAlignment="Center"/>
                 </DockPanel>
+                <TextBlock Name="ClockHelp" Visibility="Collapsed" Margin="0,10,0,0" Foreground="#FFD18C" TextWrapping="Wrap"/>
                 <DockPanel Margin="0,14,0,0">
                   <TextBlock Text="全局提前" Width="70"/>
                   <TextBlock DockPanel.Dock="Right" Name="DelayValue" Style="{StaticResource value}"/>

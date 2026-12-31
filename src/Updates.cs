@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -245,8 +245,8 @@ partial class Luma
             }
             else updateState = "当前已是最新稳定版  ·  " + DateTime.Now.ToString("HH:mm");
         }
-        catch (InvalidDataException) { updateState = "发布信息或校验值不完整，请查看发布页面。"; }
-        catch (Exception) { updateState = "无法检查更新，请检查网络或稍后重试。"; }
+        catch (InvalidDataException ex) { log.Fault("update", ex); updateState = "发布信息或校验值不完整，请查看发布页面。"; }
+        catch (Exception ex) { log.Fault("update", ex); updateState = "无法检查更新，请检查网络或稍后重试。"; }
         finally { updating = false; ShowUpdate(); }
     }
 
@@ -275,10 +275,10 @@ partial class Luma
             }
             Close();
         }
-        catch (InvalidDataException) { updateState = "更新校验失败，已取消安装。"; }
-        catch (UnauthorizedAccessException) { updateState = "程序目录不可写。请从发布页面下载到可写目录。"; }
-        catch (IOException) { updateState = "无法写入更新，请检查磁盘空间和文件权限。"; }
-        catch (Exception) { updateState = "更新失败，请重试或从发布页面下载。"; }
+        catch (InvalidDataException ex) { log.Fault("update", ex); updateState = "更新校验失败，已取消安装。"; }
+        catch (UnauthorizedAccessException ex) { log.Fault("update", ex); updateState = "程序目录不可写。请从发布页面下载到可写目录。"; }
+        catch (IOException ex) { log.Fault("update", ex); updateState = "无法写入更新，请检查磁盘空间和文件权限。"; }
+        catch (Exception ex) { log.Fault("update", ex); updateState = "更新失败，请重试或从发布页面下载。"; }
         finally { updating = false; ShowUpdate(); }
     }
 

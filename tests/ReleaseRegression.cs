@@ -6,12 +6,59 @@ partial class Luma
 {
     void ReleaseRegression()
     {
+        using (var recorder = new LocalLog(Path.Combine(dir, "logtest")))
+        {
+            recorder.Switch(true);
+            recorder.Record("MARK");
+            recorder.Fault("test", new IOException("private-title"));
+            string zip = Path.Combine(dir, "test.zip");
+            recorder.Flush();
+            File.WriteAllText(Path.Combine(recorder.Folder, "other.log"), "private-title");
+            recorder.Export(zip);
+            using (var file = File.OpenRead(zip))
+            using (var archive = new System.IO.Compression.ZipArchive(file))
+            using (var reader = new StreamReader(archive.Entries[0].Open()))
+            {
+                string data = reader.ReadToEnd();
+                if (archive.Entries.Count != 1 || data.Contains("private-title") ||
+                    !data.Contains("MARK") || !data.Contains("IOException")) throw new Exception("log privacy");
+            }
+            for (int i = 0; i < 70; i++)
+            {
+                recorder.Record(new string('x', 30000));
+                recorder.Flush();
+            }
+            var saved = new DirectoryInfo(recorder.Folder).GetFiles("Luma-*.log");
+            if (saved.Length != 3 || saved.Any(x => x.Length > 524288)) throw new Exception("log limits");
+            recorder.Switch(false);
+            recorder.Clear();
+            recorder.Record("disabled");
+            recorder.Flush();
+            if (Directory.GetFiles(recorder.Folder).Length != 1 ||
+                !File.Exists(Path.Combine(recorder.Folder, "other.log"))) throw new Exception("log clearing");
+        }
         RestoreOptions("{}");
         if (!B("noDirect")) throw new Exception("missing direct option");
         RestoreOptions("{\"noDirect\":\"0\"}");
         if (B("noDirect")) throw new Exception("explicit direct option");
         RestoreOptions("{\"noDirect\":\"invalid\"}");
         if (!B("noDirect")) throw new Exception("invalid direct option");
+        mode = Estimated;
+        if (!NeedsDirect(true, true) || NeedsDirect(false, true) || NeedsDirect(true, false))
+            throw new Exception("missing cloud timeline");
+        opts["directChoice"] = "1";
+        if (NeedsDirect(true, true)) throw new Exception("respect declined direct access");
+        opts.Remove("directChoice");
+        mode = "系统时间轴";
+        if (NeedsDirect(true, true)) throw new Exception("valid timeline");
+        mode = Estimated;
+        Sync(0, 0, 1, true);
+        at -= 42000;
+        mode = "网易云直读";
+        Sync(125000, 0, 1, true);
+        if (Math.Abs(Pos() - 125000) > 100) throw new Exception("direct takeover");
+        Sync(18000, 0, 1, false);
+        if (Math.Abs(Pos() - 18000) > 100) throw new Exception("direct rewind");
 
         var sample = Line.Parse("[00:01.00]<00:01.00>A<00:02.00>B\n[00:03.00]C")[0];
         if (sample.words.Count != 2 || sample.words[1].Item1 != 2000 || sample.words[1].Item2 != 1000)

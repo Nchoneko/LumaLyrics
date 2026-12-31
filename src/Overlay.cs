@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -46,63 +46,143 @@ partial class Luma
         InvalidateVisual();
     }
 
+    StackPanel stripGroup;
+    Border stripShell;
+    Button plusHalf, minusHalf, stripPrev, stripPlay, stripNext;
+    bool? shownPlaying;
+
+    void ShowBoard(bool show)
+    {
+        if (demo && !show) Preview();
+        if (strip != null) strip.Hide();
+        entered = -1;
+        Put("off", show ? "0" : "1");
+        if (!show) tray.ShowBalloonTip(1800, "桌面歌词已隐藏", "右键托盘图标，选择“显示桌面歌词”可恢复。", F.ToolTipIcon.Info);
+    }
+
+    void OpenPage(int index)
+    {
+        strip.Hide();
+        entered = -1;
+        Settings();
+        if (index >= 0) ((ListBox)panel.FindName("Navigation")).SelectedIndex = index;
+    }
+
+    static void Describe(Button button, string tip)
+    {
+        button.ToolTip = tip;
+        System.Windows.Automation.AutomationProperties.SetName(button, tip);
+    }
+
+    Button StripButton(string icon, string tip, Action action, bool text = false)
+    {
+        var face = new FrameworkElementFactory(typeof(Border));
+        face.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+        face.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background")
+        { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        face.AppendChild(presenter);
+        var button = new Button
+        {
+            Template = new ControlTemplate(typeof(Button)) { VisualTree = face },
+            Width = text ? 48 : 34, Height = 34, Margin = new Thickness(1, 0, 1, 0),
+            FontFamily = new FontFamily(text ? "Segoe UI" : "Segoe MDL2 Assets"),
+            FontSize = text ? 13 : 17, FontWeight = text ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = Brushes.White, Background = Brushes.Transparent, Content = icon,
+            Cursor = System.Windows.Input.Cursors.Hand, Focusable = false
+        };
+        Describe(button, tip);
+        ToolTipService.SetInitialShowDelay(button, 280);
+        ToolTipService.SetShowOnDisabled(button, true);
+        button.MouseEnter += (s, e) =>
+        {
+            button.Background = Ink(locked ? "#60202A35" : "#28FFFFFF");
+            button.Foreground = locked ? Brushes.White : Ink("#92F6DD");
+        };
+        button.MouseLeave += (s, e) => { button.Background = Brushes.Transparent; button.Foreground = Brushes.White; };
+        button.Click += (s, e) => action();
+        stripGroup.Children.Add(button);
+        return button;
+    }
+
+    void StripDivider()
+    {
+        stripGroup.Children.Add(new Border { Width = 1, Height = 16, Margin = new Thickness(4, 0, 4, 0),
+            Background = Ink("#38FFFFFF") });
+    }
+
     void MakeStrip()
     {
-        var group = new StackPanel
-        {
-            Orientation = Orientation.Horizontal
-        };
-        var border = new Border
-        {
-            Background = Ink("#F019222F"),
-            CornerRadius = new CornerRadius(12),
-            Child = group,
-            Padding = new Thickness(5)
-        };
+        stripGroup = new StackPanel { Orientation = Orientation.Horizontal };
+        stripShell = new Border { CornerRadius = new CornerRadius(13), Child = stripGroup,
+            BorderThickness = new Thickness(1) };
         strip = new Window
         {
-            Title = "浮光歌词 · 操作",
-            Owner = this,
-            WindowStyle = WindowStyle.None,
-            AllowsTransparency = true,
-            ShowActivated = false,
-            ShowInTaskbar = false,
-            Topmost = true,
-            ResizeMode = ResizeMode.NoResize,
-            Background = Brushes.Transparent,
-            Content = border,
-            SizeToContent = SizeToContent.WidthAndHeight
+            Title = "浮光歌词 · 操作", Owner = this, WindowStyle = WindowStyle.None,
+            AllowsTransparency = true, ShowActivated = false, ShowInTaskbar = false,
+            Topmost = Topmost, ResizeMode = ResizeMode.NoResize, Background = Brushes.Transparent,
+            Content = stripShell, SizeToContent = SizeToContent.Manual
         };
-        Func<string, Button> add = s =>
+        StripButton("\uE8D6", "播放与歌词源", () => OpenPage(4));
+        plusHalf = StripButton("+0.5s", "本曲歌词提前 0.5 秒", () => SetSongDelay(songDelay + 500), true);
+        minusHalf = StripButton("−0.5s", "本曲歌词延后 0.5 秒", () => SetSongDelay(songDelay - 500), true);
+        StripDivider();
+        stripPrev = StripButton("\uE892", "上一首", () => Command(0, 0));
+        stripPlay = StripButton("\uE768", "播放", () => Command(1, 0));
+        stripNext = StripButton("\uE893", "下一首", () => Command(2, 0));
+        StripDivider();
+        StripButton("\uE713", "打开设置", () => OpenPage(-1));
+        toggle = StripButton("\uE72E", "锁定桌面歌词并穿透鼠标", () => { Lock(!locked); Save(); });
+        StripButton("\uE711", "隐藏桌面歌词", () => ShowBoard(false));
+    }
+
+    void SyncStrip()
+    {
+        if (locked) return;
+        bool playable = !demo && key != "";
+        plusHalf.IsEnabled = playable && songDelay < 5000;
+        minusHalf.IsEnabled = playable && songDelay > -5000;
+        stripPrev.IsEnabled = playable && canPrev;
+        stripPlay.IsEnabled = playable && canToggle;
+        stripNext.IsEnabled = playable && canNext;
+        bool playing = speed > 0;
+        if (shownPlaying != playing)
         {
-            var btn = new Button
-            {
-                Content = s,
-                Cursor = System.Windows.Input.Cursors.Hand,
-                FontFamily = new FontFamily("Microsoft YaHei UI"),
-                FontSize = 13,
-                Padding = new Thickness(12, 5, 12, 5),
-                Margin = new Thickness(2),
-                BorderThickness = new Thickness(0),
-                Foreground = Ink("#10232B"),
-                Background = Ink("#81E6D4")
-            };
-            group.Children.Add(btn);
-            return btn;
-        };
-        toggle = add("解锁移动");
-        toggle.Click += (s, e) =>
+            shownPlaying = playing;
+            stripPlay.Content = playing ? "\uE769" : "\uE768";
+            Describe(stripPlay, playing ? "暂停" : "播放");
+        }
+        foreach (UIElement item in stripGroup.Children)
+            item.Opacity = item.IsEnabled ? 1 : .36;
+    }
+
+    void PrepareStrip()
+    {
+        foreach (UIElement item in stripGroup.Children)
+            item.Visibility = !locked || item == toggle ? Visibility.Visible : Visibility.Collapsed;
+        bool media = !Gaming("disableMedia") && !(pausedHidden && B("cutMedia"));
+        if (!locked)
         {
-            Lock(!locked);
-            Save();
-        };
-        var configButton = add("设置");
-        configButton.Click += (s, e) =>
-        {
-            strip.Hide();
-            entered = -1;
-            Settings();
-        };
+            stripPrev.Visibility = media && !B("noPrev") ? Visibility.Visible : Visibility.Collapsed;
+            stripPlay.Visibility = media && !B("noPlay") ? Visibility.Visible : Visibility.Collapsed;
+            stripNext.Visibility = media && !B("noNext") ? Visibility.Visible : Visibility.Collapsed;
+            stripGroup.Children[3].Visibility = stripPrev.Visibility == Visibility.Collapsed &&
+                stripPlay.Visibility == Visibility.Collapsed && stripNext.Visibility == Visibility.Collapsed ?
+                Visibility.Collapsed : Visibility.Visible;
+        }
+        stripShell.Background = locked ? Brushes.Transparent : Ink("#E51B242C");
+        stripShell.BorderBrush = locked ? Brushes.Transparent : Ink("#32FFFFFF");
+        stripShell.Padding = locked ? new Thickness(1) : new Thickness(6, 4, 6, 4);
+        toggle.Background = Brushes.Transparent;
+        toggle.Foreground = Brushes.White;
+        toggle.Content = locked ? "\uE785" : "\uE72E";
+        toggle.FontSize = locked ? 22 : 17;
+        toggle.Effect = locked ? new System.Windows.Media.Effects.DropShadowEffect
+            { BlurRadius = 4, ShadowDepth = 1, Opacity = .95, Color = Colors.Black } : null;
+        Describe(toggle, locked ? "解锁桌面歌词" : "锁定桌面歌词并穿透鼠标");
+        SyncStrip();
     }
 
     void Hover()
@@ -142,22 +222,37 @@ partial class Luma
         leaveAt = now + 420;
         if (entered < 0)
             entered = now;
-        if (visible || now - entered < (locked ? 1000 : 160))
+        if (visible)
+        {
+            SyncStrip();
+            return;
+        }
+        if (now - entered < (locked ? 1000 : 160))
             return;
         if (strip == null)
             MakeStrip();
         strip.Topmost = Topmost;
-        toggle.Content = locked ? "解锁移动" : "锁定穿透";
+        PrepareStrip();
         var screen = F.Screen.FromPoint(F.Cursor.Position).WorkingArea;
         var mat = PresentationSource.FromVisual(this).CompositionTarget.TransformFromDevice;
         var origin = mat.Transform(new Point(screen.Left, screen.Top));
         var edge = mat.Transform(new Point(screen.Right, screen.Bottom));
-        strip.Left = Math.Max(origin.X, Math.Min(edge.X - 182, Left + Width / 2 - 82));
-        strip.Top = Math.Max(origin.Y, Math.Min(edge.Y - 48, Top - 48));
+        stripShell.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var sz = stripShell.DesiredSize;
+        strip.Width = Math.Ceiling(sz.Width);
+        strip.Height = Math.Ceiling(sz.Height);
+        double center = locked ? Left + Math.Max(18, Math.Min(Width - 18, cursor.X)) : Left + Width / 2;
+        strip.Left = Math.Max(origin.X, Math.Min(edge.X - sz.Width, center - sz.Width / 2));
+        double above = Top - sz.Height - 2, below = Top + Height + 2;
+        if (controls != null && controls.IsVisible)
+        {
+            if (controls.Top < Top) above -= controls.Height;
+            else below += controls.Height;
+        }
+        strip.Top = above >= origin.Y ? above : below + sz.Height <= edge.Y ? below : origin.Y;
         strip.Show();
         strip.UpdateLayout();
-        strip.Left = Math.Max(origin.X, Math.Min(edge.X - strip.ActualWidth, Left + (Width - strip.ActualWidth) / 2));
-        strip.Top = Math.Max(origin.Y, Top - strip.ActualHeight - 3 - (controls != null && controls.IsVisible && controls.Top < Top ? 36 : 0));
+        if (SystemParameters.ClientAreaAnimation) strip.BeginAnimation(OpacityProperty, Tween(.15, 1, 125));
     }
 
     void PaintRows(DrawingContext d, int i, double t)

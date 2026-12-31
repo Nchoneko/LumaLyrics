@@ -371,6 +371,7 @@ partial class Luma
         }
         catch (Exception ex)
         {
+            log.Fault("voice", ex);
             System.Diagnostics.Debug.WriteLine(ex.Message);
             if (token == voiceToken)
             {

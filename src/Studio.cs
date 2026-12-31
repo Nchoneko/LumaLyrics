@@ -140,6 +140,15 @@ partial class Luma
     void Put(string k, string value)
     {
         opts[k] = value;
+        if (k == "noLog") ConfigureLog();
+        if (k == "cpuBoard") SetBoardRenderer();
+        if (k == "fps") dueAt = 0;
+        if (k == "noDirect")
+        {
+            opts["directChoice"] = "1";
+            retry = -1;
+            nextSessionPoll = 0;
+        }
         if (k == "noDirect" && B(k) && clock != null)
         {
             clock.Dispose();
@@ -169,6 +178,10 @@ partial class Luma
             };
             if (k == "translate")
                 updateType += () => c.IsChecked = B("translate");
+            if (k == "noDirect")
+                updateType += () => c.IsChecked = !B("noDirect");
+            if (k == "off")
+                updateType += () => c.IsChecked = !B("off");
             if (k == "simulate")
                 updateType += () =>
                 {
@@ -329,6 +342,9 @@ partial class Luma
 
     void RefreshStudio()
     {
+        if (logState != null && logState.IsVisible)
+            logState.Text = !log.Enabled ? "已停止记录" : log.Failed ? "写入失败，请检查磁盘空间和目录权限" :
+                string.IsNullOrEmpty(lastSummary) ? "记录中 · 等待播放统计" : lastSummary;
         if (translationHint != null)
         {
             translationHint.Visibility = B("translate") ? Visibility.Visible : Visibility.Collapsed;
@@ -444,7 +460,8 @@ partial class Luma
         Range("shadow", "阴影浓度", 40, 0, 100, "%");
         Card(5, "刷新率", "仅在歌词变化时重绘。实际帧率受屏幕刷新率和系统负载影响。");
         Choice("fps", "帧率上限", "自动|30|60|90|120");
-        Note("自动跟随系统渲染节奏。使用电池时可选 30 FPS。");
+        Flags("cpuBoard 词板使用软件渲染");
+        Note("游戏占用显卡时可尝试软件渲染，建议上限 60 FPS。此选项只影响桌面歌词，可能增加 CPU 占用。");
         Card(5, "暂停与恢复", "可保留封面、进度或控制键。鼠标移入词板后按设定时间恢复。");
         Flags("pause 暂停隐藏歌词|restore 悬停恢复");
         Range("pauseSec", "暂停后隐藏", 60, 0, 180, " 秒");
@@ -516,6 +533,7 @@ partial class Luma
         Flags("autoLock 自动锁定|hideGlass 隐藏背景|disableMedia 禁用控制|pauseWave 暂停波形|hideInfo 隐藏歌曲信息|hideCover 仅隐藏封面|hideMeta 仅隐藏信息文字");
         Range("gameAlpha", "词板不透明度", 78, 5, 100, "%");
         UpdateCard();
+        LogCard();
         Card(9, "启动与维护");
         var auto = new CheckBox
         {

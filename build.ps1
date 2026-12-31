@@ -2,11 +2,13 @@
 param(
     [switch]$Test,
     [switch]$TestSmtc,
+    [switch]$Installer,
     [string]$VoiceDir
 )
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
+    if ($Installer -and $VoiceDir) { throw 'Installer requires a standard build' }
     $version = [regex]::Match((Get-Content src\Luma.cs -Raw -Encoding UTF8),
         'const string ReleaseVersion\s*=\s*"(\d+\.\d+\.\d+)"').Groups[1].Value
     if (!$version) { throw 'ReleaseVersion is missing' }
@@ -27,7 +29,7 @@ try {
     New-Item -ItemType Directory -Force -Path $out,$obj,"$out\licenses" | Out-Null
     $exe = "$out\Luma-$version.exe"
     $references = @('System.Runtime.Serialization.dll','System.Xaml.dll','System.Web.Extensions.dll','System.Net.Http.dll',
-        'System.Windows.Forms.dll','System.Drawing.dll', "$fx\System.Runtime.dll",
+        'System.IO.Compression.dll','System.Windows.Forms.dll','System.Drawing.dll', "$fx\System.Runtime.dll",
         "$fx\WPF\WindowsBase.dll","$fx\WPF\PresentationCore.dll","$fx\WPF\PresentationFramework.dll",
         $winmd.FullName,$rt.FullName)
     $options = @('/nologo','/codepage:65001','/optimize+','/target:winexe','/platform:x64',
@@ -81,6 +83,17 @@ try {
         Compress-Archive -LiteralPath $packageFiles -DestinationPath $zip -Force
         (Get-FileHash $zip).Hash.ToLowerInvariant() + "  $name.zip" | Set-Content "$zip.sha256" -Encoding ASCII
         Write-Host "Built $zip"
+        if ($Installer) {
+            $compiler = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+                          "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") |
+                Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if (!$compiler) { $compiler = (Get-Command ISCC.exe -ErrorAction Stop).Source }
+            & $compiler /Qp "/DAppVersion=$version" LumaLyrics.iss
+            if ($LASTEXITCODE) { throw 'Inno Setup failed' }
+            $setup = "LumaLyrics-Setup-$version-x64.exe"
+            (Get-FileHash "artifacts\$setup").Hash.ToLowerInvariant() + "  $setup" |
+                Set-Content "artifacts\$setup.sha256" -Encoding ASCII
+        }
     }
 } finally {
     Pop-Location

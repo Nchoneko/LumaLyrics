@@ -60,6 +60,18 @@ partial class Luma
     }
 
     Window runningNotice;
+    void Reopen()
+    {
+        if (panel == null)
+        {
+            Settings();
+            return;
+        }
+        if (panel.WindowState == WindowState.Minimized) panel.WindowState = WindowState.Normal;
+        panel.Activate();
+        NotifyRunning();
+    }
+
     void NotifyRunning()
     {
         if (runningNotice != null)
@@ -70,7 +82,7 @@ partial class Luma
         var body = new StackPanel { Margin = new Thickness(22, 18, 22, 18) };
         body.Children.Add(new TextBlock { Text = "浮光歌词已在运行", FontSize = 18,
             FontWeight = FontWeights.SemiBold, Foreground = Ink("#8CE7D3") });
-        body.Children.Add(new TextBlock { Text = "单击托盘中的浮光图标即可打开设置。",
+        body.Children.Add(new TextBlock { Text = "设置窗口已经打开，无需重复启动。",
             FontSize = 14, Foreground = Ink("#DFEBF6"), Margin = new Thickness(0, 8, 0, 0) });
         var notice = new Window
         {

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Interop;
@@ -118,7 +118,7 @@ class Line
 
 partial class Luma : Window
 {
-    internal const string ReleaseVersion = "0.0.8";
+    internal const string ReleaseVersion = "0.0.11";
     [STAThread]
     static void Main()
     {
@@ -166,6 +166,18 @@ partial class Luma : Window
                     return;
                 }
                 var main = new Luma();
+                if (!instanceTest && !IsUpdateChild()) main.opts.Remove("off");
+                // An explicit launch option can set the normal refresh cap after migrating a portable install.
+                if (!instanceTest)
+                {
+                    foreach (var arg in Environment.GetCommandLineArgs().Skip(1))
+                    {
+                        int fps;
+                        if (!arg.StartsWith("--fps=", StringComparison.Ordinal) || !int.TryParse(arg.Substring(6), out fps)) continue;
+                        int index = Array.IndexOf(rates, fps);
+                        if (index >= 0) main.opts["fps"] = index.ToString();
+                    }
+                }
                 if (instanceTest)
                 {
                     Directory.CreateDirectory("test-work");
@@ -193,18 +205,27 @@ partial class Luma : Window
                         {
                             if (main.IsLoaded)
                             {
-                                if (instanceTest) main.Settings();
-                                else main.NotifyRunning();
+                                main.Reopen();
                             }
                         }));
                     }, null, System.Threading.Timeout.Infinite, false);
                 };
                 try
                 {
+                    main.ConfigureLog();
+                    AppDomain.CurrentDomain.UnhandledException += main.FatalLog;
                     app.Run(main);
+                    main.log.Record("exit");
+                }
+                catch (Exception ex)
+                {
+                    main.log.Fault("run", ex);
+                    throw;
                 }
                 finally
                 {
+                    AppDomain.CurrentDomain.UnhandledException -= main.FatalLog;
+                    main.log.Dispose();
                     if (listener != null)
                         listener.Unregister(null);
                 }
@@ -407,6 +428,7 @@ partial class Luma : Window
             if (refresh && parsed.Count == 0) throw new InvalidDataException();
             translations = new List<Line>();
             lines = parsed;
+            if (log.Enabled) log.Record("lyrics count=" + lines.Count + " timed=" + lines.Count(l => l.words.Count > 0));
             SplitBilingual();
             DetectTitle();
             if (lines.Count > 0) ReadTranslations(path);
@@ -414,9 +436,10 @@ partial class Luma : Window
             EnsureTranslation();
             InvalidateVisual();
         }
-        catch
+        catch (Exception ex)
         {
             if (n != version) return;
+            log.Fault("lyrics", ex);
             if (!refresh)
             {
                 hint = Caption + "   ·   右键导入歌词";
@@ -526,6 +549,8 @@ partial class Luma : Window
         bool jump = reset || Math.Abs(delta) > 450 || p < rawPos - 100;
         if (jump)
         {
+            if (log.Enabled) log.Record("sync mode=" + mode + " fromMs=" + Math.Round(old) +
+                " toMs=" + Math.Round(target) + " deltaMs=" + Math.Round(delta) + " reset=" + reset);
             generation++;
             seekAt = now;
         }
@@ -612,6 +637,8 @@ partial class Luma : Window
                 string id = artist + "\n" + title;
                 if (id != key)
                 {
+                    if (log.Enabled) log.Record("track player=" + (PlayerId(source) == "netease" ? "netease" :
+                        PlayerId(source) == "qq" ? "qq" : "other"));
                     previousPosition = rawPos;
                     pendingUntil = key != "" && previousPosition > 1300 ? Now() + 1050 : 0;
                     SelectTrack(id);
@@ -650,7 +677,7 @@ partial class Luma : Window
             bool active = play.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
             double rate = active ? (play.PlaybackRate ?? 1) : 0;
             directRate = rate;
-            string nextMode = p >= 0 ? "网易云直读" : time.EndTime > time.StartTime || time.Position.TotalSeconds > 0 ? "系统时间轴" : "估算 · 无进度";
+            string nextMode = p >= 0 ? "网易云直读" : time.EndTime > time.StartTime || time.Position.TotalSeconds > 0 ? "系统时间轴" : Estimated;
             if (change)
                 LoadTrack((time.EndTime - time.StartTime).TotalMilliseconds);
             if (cloud && pendingUntil > Now() && (p < 0 || Math.Abs(previousPosition - p) < 1350))
@@ -668,13 +695,19 @@ partial class Luma : Window
                 lastInfo = -1000;
             bool resetClock = change || mode != nextMode;
             mode = nextMode;
+            CheckMissingProgress(cloud, active);
             if (p >= 0)
                 Sync(p, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), rate, resetClock);
             else
                 Sync((time.Position - time.StartTime).TotalMilliseconds, time.LastUpdatedTime.ToUnixTimeMilliseconds(), rate, resetClock);
         }
-        catch
+        catch (Exception ex)
         {
+            if (log.Enabled && Now() - lastPollFault > 5000)
+            {
+                log.Fault("poll", ex);
+                lastPollFault = Now();
+            }
             manager = null;
             if (playerChoice != "" && key != "")
                 ClearPlayer();
@@ -801,75 +834,10 @@ partial class Luma : Window
             Save();
         });
         add("打开设置", Settings);
-        add(locked ? "解锁歌词" : "锁定并穿透鼠标（悬停 1 秒解锁）", () => Lock(!locked));
-        add("回到屏幕下方", Center);
-        add(demo ? "返回播放器" : "预览逐词效果", Preview);
-        add("导入 LRC / YRC…", Import);
-        add(online ? "关闭联网匹配" : "开启联网匹配", () =>
-        {
-            online = !online;
-            if (key != "")
-                LoadTrack(0);
-        });
+        add(B("off") ? "显示桌面歌词" : "隐藏桌面歌词", () => ShowBoard(B("off")));
+        add(locked ? "解锁桌面歌词" : "锁定桌面歌词", () => Lock(!locked));
         m.Items.Add("-");
-        if (!demo && !string.IsNullOrWhiteSpace(key))
-        {
-            string captured = key;
-            add("本曲提前 25 ms    (" + songDelay + " ms)", () =>
-            {
-                if (key == captured)
-                    SetSongDelay(songDelay + 25);
-            });
-            add("本曲延后 25 ms", () =>
-            {
-                if (key == captured)
-                    SetSongDelay(songDelay - 25);
-            });
-            add("本曲归零", () =>
-            {
-                if (key == captured)
-                    SetSongDelay(0);
-            });
-            m.Items.Add("-");
-        }
-
-        add("全局提前 100 ms    (" + adjust + " ms)", () => adjust = Math.Min(3000, adjust + 100));
-        add("全局延后 100 ms", () => adjust = Math.Max(-3000, adjust - 100));
-        add("全局归零", () => adjust = 0);
-        m.Items.Add("-");
-        add("字体与字号…", () =>
-        {
-            using (var d = new F.FontDialog
-            {
-                Font = new System.Drawing.Font(font, size * .75f),
-                MinSize = 12,
-                MaxSize = 52
-            }
-
-            )
-                if (d.ShowDialog() == F.DialogResult.OK)
-                {
-                    font = d.Font.Name;
-                    size = (int)(d.Font.Size / .75);
-                }
-        });
-        add("高亮颜色…", () => Pick(false));
-        add("背景颜色…", () => Pick(true));
-        foreach (int a in new[]
-        {
-            15,
-            25,
-            50,
-            75,
-            88
-        }
-
-        )
-        {
-            int alpha = a;
-            add((bg == a ? "✓  " : "") + "解锁背景强度  " + a + "%", () => bg = alpha);
-        }
-
+        m.Closed += (s, e) => Dispatcher.BeginInvoke(new Action(m.Dispose));
         add("退出", Close);
         m.Show(F.Cursor.Position);
     }
@@ -1042,6 +1010,9 @@ partial class Luma : Window
         };
         timer.Tick += (s, e) =>
         {
+            // Composition callbacks can stall when a foreground game saturates the GPU.
+            if (Now() - lastComposition > 30 && Now() - lastPaint > 28) Frame();
+            LogTick();
             StageTick();
             Hover();
             SamplePlayback();
@@ -1050,6 +1021,7 @@ partial class Luma : Window
         Loaded += (s, e) =>
         {
             Lock(locked);
+            SetBoardRenderer();
             timer.Start();
             ScheduleUpdates();
             if (!selfTesting)
@@ -1060,8 +1032,18 @@ partial class Luma : Window
                     if (IsLoaded) Welcome(existingInstall);
                 }));
         };
-        Closed += (s, e) => timer.Stop();
-        CompositionTarget.Rendering += (s, e) => Frame();
+        EventHandler render = (s, e) => { double now = Now(); LogFrame(now); lastComposition = now; Frame(); };
+        Closed += (s, e) => { timer.Stop(); CompositionTarget.Rendering -= render; };
+        CompositionTarget.Rendering += render;
+    }
+
+    double lastComposition;
+    void SetBoardRenderer()
+    {
+        var sourceWindow = PresentationSource.FromVisual(this) as HwndSource;
+        if (sourceWindow != null && sourceWindow.CompositionTarget != null)
+            sourceWindow.CompositionTarget.RenderMode = B("cpuBoard") ?
+                RenderMode.SoftwareOnly : RenderMode.Default;
     }
 
     string dirty = "";
@@ -1169,6 +1151,7 @@ partial class Luma : Window
     {
         base.OnRender(d);
         lastPaint = Now();
+        if (log.Enabled) paints++;
         dirty = hint + color + font + size + bg + back + adjust + version + lines.Count;
         if (HideBoard)
             return;

@@ -12,6 +12,40 @@ partial class Luma
     CloudTime clock;
     double retry = -1;
     bool connecting;
+    const string Estimated = "估算 · 无进度";
+    double missingSince = -1;
+    bool askingDirect;
+    bool NeedsDirect(bool cloud, bool active)
+    {
+        return cloud && active && mode == Estimated && B("noDirect") && !B("directChoice");
+    }
+
+    void CheckMissingProgress(bool cloud, bool active)
+    {
+        if (!NeedsDirect(cloud, active))
+        {
+            missingSince = -1;
+            return;
+        }
+        if (missingSince < 0) missingSince = Now();
+        if (Now() - missingSince < 2000 || askingDirect || notesWindow != null ||
+            selfTesting || instanceTest || demo) return;
+        askingDirect = true;
+        // Ask outside Poll so the media clock keeps running while the user decides.
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            try
+            {
+                if (!IsLoaded || demo || !NeedsDirect(PlayerId(source) == "netease", speed > 0)) return;
+                var result = MessageBox.Show("网易云没有向 Windows 提供播放进度。当前只能估算时间，拖动进度条后歌词会错位。\n\n是否开启网易云直读？浮光将只读访问本机 cloudmusic 进程的播放进度。可在“播放与歌词源”中随时关闭。",
+                    "浮光歌词 · 同步网易云进度", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No,
+                    MessageBoxOptions.DefaultDesktopOnly);
+                if (IsLoaded && B("noDirect")) Put("noDirect", result == MessageBoxResult.Yes ? "0" : "1");
+            }
+            finally { askingDirect = false; }
+        }));
+    }
+
     async void Connect()
     {
         if (connecting || Now() < retry)
@@ -28,7 +62,9 @@ partial class Luma
             if (clock != null)
                 clock.Dispose();
             clock = c;
+            if (log.Enabled) log.Record("netease directClock=" + (c.Get() >= 0 ? "ready" : "unavailable"));
             retry = Now() + 5000;
+            nextSessionPoll = 0;
         }
         finally
         {
@@ -190,7 +226,13 @@ partial class Luma
             text("Track").Text = demo ? "逐词预览" : key == "" ? WaitingPlayer : title;
             text("Singer").Text = demo ? "浮光歌词" : key == "" ? "播放音乐后自动识别" : artist;
             text("TryRowsLabel").Text = demo ? "返回播放" : "预览滚动";
-            text("State").Text = demo ? "预览模式" : mode;
+            bool missing = !demo && mode == Estimated && PlayerId(source) == "netease";
+            text("State").Text = demo ? "预览模式" : missing ?
+                (B("noDirect") ? "估算 · 直读关闭" : "直读重试中") : mode;
+            text("ClockHelp").Visibility = missing ? Visibility.Visible : Visibility.Collapsed;
+            text("ClockHelp").Text = B("noDirect") ?
+                "网易云未提供进度，跳转无法同步。请在“播放与歌词源”开启网易云直读。" :
+                "暂未读到网易云进度，正在重试。请确认网易云和浮光歌词均以普通权限运行。";
             text("LyricFormat").Text = lines.Count == 0 ? "未加载" : B("plain") ? "逐行歌词" : lines.Any(l => l.words.Count > 0) ? "逐词高亮" : UniformSweep ? "均匀高亮" : "逐行歌词";
             text("LockState").Text = locked ? "已锁定" : "可拖动";
             ((Button)panel.FindName("Move")).Visibility = locked ? Visibility.Visible : Visibility.Collapsed;
@@ -222,6 +264,7 @@ partial class Luma
             CompositionTarget.Rendering -= tick;
             timer.Stop();
             mediaState = waveState = gameState = translationHint = null;
+            logState = null;
             swatch = null;
             waveView = null;
             preview = null;

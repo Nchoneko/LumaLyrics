@@ -336,6 +336,20 @@ partial class Luma
         }
 
         opts.Remove("fps");
+        opts["blur"] = "30";
+        var layers = new System.Windows.Media.DrawingVisual();
+        using (var dc = layers.RenderOpen())
+            ComposeRows(dc, examples, 1, 5100, 0, 900, 240, 3, false);
+        int firstPixels = softPixels;
+        using (var dc = layers.RenderOpen())
+            ComposeRows(dc, examples, 1, 5200, 0, 900, 240, 3, false);
+        if (firstPixels <= 0 || firstPixels != softPixels || softRows.Count == 0)
+            throw new Exception("static row cache");
+        opts.Remove("blur");
+        DropTiles();
+        if (softRows.Count != 0 || softPixels != 0) throw new Exception("row cache invalidation");
+        Put("cpuBoard", "1");
+        Put("cpuBoard", "0");
         dueAt = 0;
         Lock(true);
         entered = -1;
@@ -345,17 +359,28 @@ partial class Luma
         if (strip != null && strip.IsVisible)
             throw new Exception("early hover");
         UpdateHover(q, 1010);
+        Snapshot(stripShell, "test-work/unlock.png");
         if (strip == null || !strip.IsVisible || !strip.Topmost || !Topmost || Shade(1010) != 0)
             throw new Exception("locked hover");
+        if (stripGroup.Children.Cast<UIElement>().Count(x => x.IsVisible) != 1 ||
+            !toggle.IsVisible || strip.ActualWidth > 60) throw new Exception("unlock only");
         toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (locked || Shade(shadeUntil - 5000) <= 0 || Shade(shadeUntil) != 0)
             throw new Exception("unlock timer");
         UpdateHover(q, 2000);
         UpdateHover(q, 2200);
+        Snapshot(stripShell, "test-work/hover.png");
+        if (!stripPlay.IsVisible || !plusHalf.IsVisible || !minusHalf.IsVisible || strip.ActualWidth < 220)
+            throw new Exception("hover commands " + strip.ActualWidth + " " + stripPlay.IsVisible + " " + plusHalf.IsVisible);
         toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (!locked || Shade(2200) != 0)
             throw new Exception("lock timer");
-        Settings();
+        Reopen();
+        if (panel == null || runningNotice != null) throw new Exception("second launch");
+        var openedPanel = panel;
+        Reopen();
+        if (panel != openedPanel || runningNotice == null) throw new Exception("third launch");
+        runningNotice.Close();
         panel.UpdateLayout();
         if (panel.Topmost)
             throw new Exception("settings topmost");

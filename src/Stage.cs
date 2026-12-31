@@ -108,6 +108,8 @@ partial class Luma
     void DropTiles()
     {
         tiles.Clear();
+        softRows.Clear();
+        softPixels = 0;
         allocatedPixels = 0;
     }
 
@@ -467,9 +469,11 @@ partial class Luma
                 done = await session.TryChangePlaybackPositionAsync((long)((session.GetTimelineProperties().StartTime.TotalMilliseconds + trackLength * fraction) * 10000));
             if (done)
                 lastInfo = -1000;
+            else if (log.Enabled) log.Record("media rejected command=" + what);
         }
-        catch
+        catch (Exception ex)
         {
+            log.Fault("media", ex);
         }
     }
 
@@ -562,8 +566,8 @@ partial class Luma
     void UpdateControls(double now)
     {
         bool bar = !B("noProgress") && !(pausedHidden && B("cutBar"));
-        bool showKeys = !(pausedHidden && B("cutMedia")) && !(B("noPrev") && B("noPlay") && B("noNext"));
-        if (!B("media") || HideBoard || Gaming("disableMedia") || !bar && !showKeys || (!overBoard && !B("alwaysMedia")) || !IsVisible || WindowState == WindowState.Minimized)
+        bool showKeys = (strip == null || !strip.IsVisible || locked) && !(pausedHidden && B("cutMedia")) && !(B("noPrev") && B("noPlay") && B("noNext"));
+        if (!B("media") || HideBoard || Gaming("disableMedia") || !bar && !showKeys || ((!overBoard || locked) && !B("alwaysMedia")) || !IsVisible || WindowState == WindowState.Minimized)
         {
             if (controls != null && controls.IsVisible)
                 controls.Hide();

@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Globalization;
 using System.Collections.Generic;
 using System.Linq;
@@ -189,8 +190,56 @@ partial class Luma
         }
     }
 
+    // Opacity and rotation are applied by the caller, outside the cached row.
+    readonly Dictionary<Tuple<string,string,double,double,double,double,double>, Tuple<BitmapSource,Rect>> softRows =
+        new Dictionary<Tuple<string,string,double,double,double,double,double>, Tuple<BitmapSource,Rect>>();
+    int softPixels;
+    int softLine = int.MinValue;
+    bool CachedRow(DrawingContext dc, RowBox row, double width, double blur)
+    {
+        double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        var id = Tuple.Create(row.text, row.tr, width, row.scale, row.subSize, blur, dpi);
+        Tuple<BitmapSource,Rect> tile;
+        if (!softRows.TryGetValue(id, out tile))
+        {
+            var content = new DrawingVisual();
+            using (var c = content.RenderOpen())
+            {
+                c.PushTransform(new TranslateTransform(0, -row.y));
+                DrawBox(c, row, width, 0, false);
+                c.Pop();
+            }
+            var area = content.ContentBounds;
+            if (area.IsEmpty) return true;
+            area.Inflate(blur * 2 + 2, blur * 2 + 2);
+            int w = (int)Math.Ceiling(area.Width * dpi), h = (int)Math.Ceiling(area.Height * dpi);
+            if (w < 1 || h < 1 || w > 8192 || (long)w * h > 800000) return false;
+            if (softPixels + w * h > 4000000 || softRows.Count >= 36) return false;
+            content.Effect = new System.Windows.Media.Effects.BlurEffect { Radius = blur };
+            content.Offset = new Vector(-area.X, -area.Y);
+            var root = new DrawingVisual();
+            root.Children.Add(content);
+            var bmp = new RenderTargetBitmap(w, h, 96 * dpi, 96 * dpi, PixelFormats.Pbgra32);
+            bmp.Render(root);
+            bmp.Freeze();
+            tile = Tuple.Create<BitmapSource,Rect>(bmp, new Rect(area.X, area.Y, w / dpi, h / dpi));
+            softRows[id] = tile;
+            softPixels += w * h;
+        }
+        Rect dest = tile.Item2;
+        dest.Offset(0, row.y);
+        dc.DrawImage(tile.Item1, dest);
+        return true;
+    }
+
     void ComposeRows(DrawingContext dc, IList<Line> list, int i, double t, double offset, double width, double height, int count, bool sample)
     {
+        if (!sample && i != softLine)
+        {
+            softLine = i;
+            softRows.Clear();
+            softPixels = 0;
+        }
         int v = N("vertical", 0), before = v == 1 ? 0 : v == 2 ? count - 1 : (count - 1) / 2;
         double space = width - 60;
         bool fan = B("rotate"), titleLine = !sample && ShowTitleRow;
@@ -278,6 +327,12 @@ partial class Luma
             if (angle != 0)
                 dc.PushTransform(new RotateTransform(angle, Pivot(width), r.y));
             double blur = Math.Min(N("maxBlur", 22), Math.Abs(r.dist) * N("blur", fan ? 7 : 0)) * .1;
+            if (blur > .05 && r.active == null && !sample && offset == 0 && CachedRow(dc, r, width, blur))
+            {
+                if (angle != 0) dc.Pop();
+                dc.Pop();
+                continue;
+            }
             if (blur > .05 && r.active == null)
             {
                 var layer = new DrawingVisual
