@@ -118,7 +118,7 @@ class Line
 
 partial class Luma : Window
 {
-    internal const string ReleaseVersion = "0.0.11";
+    internal const string ReleaseVersion = "0.0.12";
     [STAThread]
     static void Main()
     {
@@ -166,7 +166,7 @@ partial class Luma : Window
                     return;
                 }
                 var main = new Luma();
-                if (!instanceTest && !IsUpdateChild()) main.opts.Remove("off");
+                if (!instanceTest && !IsUpdateChild() && main.opts.Remove("off")) main.tray.Sync();
                 // An explicit launch option can set the normal refresh cap after migrating a portable install.
                 if (!instanceTest)
                 {
@@ -190,7 +190,7 @@ partial class Luma : Window
                     stop.Tick += (s, e) =>
                     {
                         stop.Stop();
-                        File.WriteAllText("test-work/instance-" + Process.GetCurrentProcess().Id + ".txt", "windows=" + app.Windows.OfType<Window>().Count(w => w.Title.Contains("设置") && w.IsVisible) + " icon=" + (main.panel != null && main.panel.Icon != null && main.tray.Icon != null));
+                        File.WriteAllText("test-work/instance-" + Process.GetCurrentProcess().Id + ".txt", "windows=" + app.Windows.OfType<Window>().Count(w => w.Title.Contains("设置") && w.IsVisible) + " icon=" + (main.panel != null && main.panel.Icon != null && main.tray.Ready));
                         main.Close();
                     };
                     stop.Start();
@@ -238,14 +238,10 @@ partial class Luma : Window
         }
     }
 
-    System.Drawing.Icon trayImage;
     void LoadIcon()
     {
         using (var stream = typeof(Luma).Assembly.GetManifestResourceStream("Luma.ico"))
         {
-            trayImage = new System.Drawing.Icon(stream, System.Windows.Forms.SystemInformation.SmallIconSize);
-            tray.Icon = trayImage;
-            stream.Position = 0;
             var decoder = new System.Windows.Media.Imaging.IconBitmapDecoder(stream, System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
             Icon = decoder.Frames.OrderByDescending(f => f.PixelWidth).First();
         }
@@ -404,7 +400,56 @@ partial class Luma : Window
 
     string PathFor(string id)
     {
-        return Path.Combine(dir, BitConverter.ToString(System.Security.Cryptography.SHA256.Create().ComputeHash(System.Text.Encoding.UTF8.GetBytes(id))) + ".lrc");
+        using (var hash = System.Security.Cryptography.SHA256.Create())
+            return TrackPath(BitConverter.ToString(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(id))) + ".lrc");
+    }
+
+    static readonly Regex trackName = new Regex(
+        @"\A[0-9A-F]{2}(?:-[0-9A-F]{2}){31}\.(?:lrc(?:\.manual(?:\.[0-9]{18})?|\.query|\.translation)?|offset|voice1)\z");
+    static readonly HashSet<string> legacyTracks = new HashSet<string>();
+    static string tracksRoot;
+
+    static void OrganizeTracks()
+    {
+        legacyTracks.Clear();
+        tracksRoot = dir;
+        try
+        {
+            string folder = Path.Combine(dir, "Tracks");
+            Directory.CreateDirectory(folder);
+            if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return;
+            var files = Directory.GetFiles(dir, "??-*");
+            tracksRoot = folder;
+            foreach (string file in files)
+            {
+                string name = Path.GetFileName(file);
+                if (!trackName.IsMatch(name)) continue;
+                string target = Path.Combine(folder, name);
+                // Never reactivate an older offset or manual import after a user resets it.
+                if (File.Exists(target))
+                {
+                    try { File.Move(file, target + "." + Guid.NewGuid().ToString("N") + ".previous"); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    continue;
+                }
+                try { File.Move(file, target); }
+                catch (IOException) { legacyTracks.Add(name); }
+                catch (UnauthorizedAccessException) { legacyTracks.Add(name); }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    static string TrackPath(string name)
+    {
+        return Path.Combine(legacyTracks.Contains(name) ? dir : tracksRoot, name);
+    }
+
+    static string Sidecar(string path, string suffix)
+    {
+        return TrackPath(Path.GetFileName(path) + suffix);
     }
 
     async void LoadTrack(double duration, bool refresh = false)
@@ -721,7 +766,6 @@ partial class Luma : Window
     }
 
     static string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LumaLyrics");
-    F.NotifyIcon tray = new F.NotifyIcon();
     bool online = false, locked;
     int size = 38, bg = 0;
     string color = "#62F5D1", back = "#151922", font = "Microsoft YaHei UI";
@@ -732,11 +776,18 @@ partial class Luma : Window
     void Lock(bool value)
     {
         locked = value;
+        tray.Sync();
         ChangedLock();
         InvalidateVisual();
         var h = new WindowInteropHelper(this).Handle;
         int s = GetWindowLong(h, -20);
         SetWindowLong(h, -20, value ? s | 32 : s & ~32);
+    }
+
+    static bool OnDesktop(Rect desktop, double x, double y, double width, double height)
+    {
+        return x + width >= desktop.Left + 40 && y + height >= desktop.Top + 30 &&
+            x <= desktop.Right - 40 && y <= desktop.Bottom - 30;
     }
 
     void Center()
@@ -792,7 +843,7 @@ partial class Luma : Window
             ResizeLyrics();
             if (id != "" && !demo)
             {
-                StoreText(PathFor(id) + ".manual", raw);
+                StoreText(Sidecar(PathFor(id), ".manual"), raw);
                 ReadTranslations(PathFor(id));
                 EnsureTranslation();
                 ResetVoice(true);
@@ -824,34 +875,30 @@ partial class Luma : Window
         hint = "等待播放   ·   右键设置";
     }
 
-    void Menu()
-    {
-        var m = new F.ContextMenuStrip();
-        Action<string, Action> add = (label, act) => m.Items.Add(label, null, (s, e) =>
-        {
-            act();
-            ResizeLyrics();
-            Save();
-        });
-        add("打开设置", Settings);
-        add(B("off") ? "显示桌面歌词" : "隐藏桌面歌词", () => ShowBoard(B("off")));
-        add(locked ? "解锁桌面歌词" : "锁定桌面歌词", () => Lock(!locked));
-        m.Items.Add("-");
-        m.Closed += (s, e) => Dispatcher.BeginInvoke(new Action(m.Dispose));
-        add("退出", Close);
-        m.Show(F.Cursor.Position);
-    }
-
     string config = Path.Combine(dir, "settings");
     bool savedVoicePreference;
+    DispatcherTimer saveTimer;
+    void SaveSoon()
+    {
+        if (selfTesting || instanceTest) return;
+        if (saveTimer == null)
+        {
+            saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+            saveTimer.Tick += (s, e) => Save();
+        }
+        saveTimer.Stop();
+        saveTimer.Start();
+    }
+
     void Save()
     {
+        if (saveTimer != null) saveTimer.Stop();
         if (instanceTest || Environment.GetCommandLineArgs().Contains("--test"))
             return;
         string tmp = config + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllLines(tmp, new[] { font, size.ToString(), color, back, bg.ToString(), Left.ToString(), Top.ToString(), online.ToString(), adjust.ToString(), Width.ToString(), (rows > 1).ToString(), locked.ToString(), audioAssist.ToString(), (VoiceFiles.Enabled ? autoVoice : savedVoicePreference).ToString(), rows.ToString(), gap.ToString(), transition.ToString(), playerChoice, new JavaScriptSerializer().Serialize(opts) });
+            File.WriteAllLines(tmp, new[] { font, size.ToString(), color, back, bg.ToString(), Left.ToString(G.InvariantCulture), Top.ToString(G.InvariantCulture), online.ToString(), adjust.ToString(G.InvariantCulture), Width.ToString(G.InvariantCulture), (rows > 1).ToString(), locked.ToString(), audioAssist.ToString(), (VoiceFiles.Enabled ? autoVoice : savedVoicePreference).ToString(), rows.ToString(), gap.ToString(), transition.ToString(), playerChoice, new JavaScriptSerializer().Serialize(opts) });
             if (File.Exists(config))
                 File.Replace(tmp, config, null);
             else
@@ -859,7 +906,7 @@ partial class Luma : Window
         }
         catch (Exception e)
         {
-            Debug.WriteLine(e.Message);
+            log.Fault("settings-save", e);
         }
         finally
         {
@@ -872,6 +919,15 @@ partial class Luma : Window
                 Debug.WriteLine(error.Message);
             }
         }
+    }
+
+    // Old configurations used the Windows decimal separator, which can change
+    // when the user switches region. Never interpret a decimal as thousands.
+    static double ReadSetting(string text, double fallback)
+    {
+        double value;
+        return double.TryParse(text.Replace(',', '.'), System.Globalization.NumberStyles.Float,
+            G.InvariantCulture, out value) && !double.IsNaN(value) && !double.IsInfinity(value) ? value : fallback;
     }
 
     void RestoreOptions(string json)
@@ -888,6 +944,8 @@ partial class Luma : Window
         opts["noDirect"] = "1";
         bool existingInstall = File.Exists(config);
         Directory.CreateDirectory(dir);
+        if (instanceTest) tracksRoot = dir;
+        else OrganizeTracks();
         Title = "浮光歌词";
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -903,19 +961,22 @@ partial class Luma : Window
             if (v.Length > 17)
                 playerChoice = v[17];
             if (v.Length > 18)
-                RestoreOptions(v[18]);
+            {
+                try { RestoreOptions(v[18]); }
+                catch (Exception ex) { log.Fault("settings-options", ex); }
+            }
             font = v[0];
             size = int.Parse(v[1]);
             color = v[2];
             back = v[3];
             bg = int.Parse(v[4]);
-            Left = double.Parse(v[5]);
-            Top = double.Parse(v[6]);
+            Left = ReadSetting(v[5], Left);
+            Top = ReadSetting(v[6], Top);
             online = bool.Parse(v[7]);
-            adjust = double.Parse(v[8]);
+            adjust = Math.Max(-3000, Math.Min(3000, ReadSetting(v[8], 0)));
             if (v.Length >= 12)
             {
-                Width = double.Parse(v[9]);
+                Width = Math.Max(320, Math.Min(SystemParameters.VirtualScreenWidth, ReadSetting(v[9], Width)));
                 rows = bool.Parse(v[10]) ? 3 : 1;
                 locked = bool.Parse(v[11]);
                 if (v.Length > 12)
@@ -930,8 +991,9 @@ partial class Luma : Window
                 }
             }
 
-            if (Left + Width < 40 || Top + Height < 30 || Left > SystemParameters.VirtualScreenWidth - 40 || Top > SystemParameters.VirtualScreenHeight - 30)
-                Center();
+            var desktop = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
+                SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
+            if (!OnDesktop(desktop, Left, Top, Width, Height)) Center();
         }
         catch
         {
@@ -952,16 +1014,8 @@ partial class Luma : Window
             Top = Math.Max(0, SystemParameters.WorkArea.Bottom - Height - 12);
         web.DefaultRequestHeaders.UserAgent.ParseAdd("LumaLyrics/" + ReleaseVersion);
         LoadIcon();
-        tray.Text = "浮光歌词 · 右键设置";
-        tray.Visible = true;
-        tray.MouseClick += (s, e) =>
-        {
-            if (e.Button == F.MouseButtons.Left)
-                Settings();
-            else
-                Menu();
-        };
-        MouseRightButtonUp += (s, e) => Menu();
+        tray = new TrayHost(this);
+        MouseRightButtonUp += (s, e) => tray.ShowMenu();
         MouseLeftButtonDown += (s, e) =>
         {
             if (locked)
@@ -1000,8 +1054,8 @@ partial class Luma : Window
                 clock.Dispose();
             Save();
             tray.Dispose();
-            trayImage.Dispose();
             meter.Dispose();
+            if (spectrum != null) spectrum.Dispose();
         };
         // Background ticks can starve for seconds under continuous WPF composition.
         var timer = new DispatcherTimer(DispatcherPriority.Normal)
@@ -1029,10 +1083,23 @@ partial class Luma : Window
             if (!selfTesting && !instanceTest)
                 Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
                 {
-                    if (IsLoaded) Welcome(existingInstall);
+                    if (IsLoaded) WelcomeWhenReady(existingInstall);
+                    if (IsLoaded && Environment.GetCommandLineArgs().Contains("--spectrum"))
+                    {
+                        Settings();
+                        ((System.Windows.Controls.ListBox)panel.FindName("Navigation")).SelectedIndex = 1;
+                        ((System.Windows.Controls.ListBox)panel.FindName("StyleTabs")).SelectedIndex = 7;
+                    }
                 }));
         };
-        EventHandler render = (s, e) => { double now = Now(); LogFrame(now); lastComposition = now; Frame(); };
+        EventHandler render = (s, e) =>
+        {
+            double now = Now();
+            LogFrame(now);
+            lastComposition = now;
+            if (spectrum != null) SpectrumTick(pointerClock.Elapsed.TotalMilliseconds);
+            Frame();
+        };
         Closed += (s, e) => { timer.Stop(); CompositionTarget.Rendering -= render; };
         CompositionTarget.Rendering += render;
     }
@@ -1053,26 +1120,28 @@ partial class Luma : Window
         catch (FormatException) { return new SolidColorBrush(Colors.White); }
     }
 
-    Dictionary<Tuple<string, double, string>, FormattedText> cache = new Dictionary<Tuple<string, double, string>, FormattedText>();
-    FormattedText Label(string s, double z)
+    Dictionary<Tuple<string, double, string, int>, FormattedText> cache = new Dictionary<Tuple<string, double, string, int>, FormattedText>();
+    FormattedText Label(string s, double z, string family = null, int weight = 0)
     {
-        var id = Tuple.Create(s, z, font);
+        family = family ?? font;
+        if (weight == 0) weight = N("weight", 700);
+        var id = Tuple.Create(s, z, family, weight);
         FormattedText result;
         if (cache.TryGetValue(id, out result))
             return result;
         if (cache.Count > 400)
             cache.Clear();
-        return cache[id] = new FormattedText(s, G.CurrentCulture, FlowDirection.LeftToRight, new Typeface(new FontFamily(font), FontStyles.Normal, FontWeight.FromOpenTypeWeight(N("weight", 700)), FontStretches.Normal), z, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        return cache[id] = new FormattedText(s, G.CurrentCulture, FlowDirection.LeftToRight, new Typeface(new FontFamily(family), FontStyles.Normal, FontWeight.FromOpenTypeWeight(weight), FontStretches.Normal), z, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
     }
 
     Dictionary<FormattedText, Geometry> shapes = new Dictionary<FormattedText, Geometry>();
-    void Draw(DrawingContext d, string s, double z, double y, Line l, double t, double viewport = 0, bool sample = false)
+    void Draw(DrawingContext d, string s, double z, double y, Line l, double t, double viewport = 0, bool sample = false, FormattedText face = null, string ink = null)
     {
         if (viewport <= 0)
             viewport = Width;
         if (s == "")
             return;
-        var ft = Label(s, z);
+        var ft = face ?? Label(s, z);
         double width = ft.WidthIncludingTrailingWhitespace;
         double x = Aligned(viewport, width, 30), progress = 0;
         if (l != null)
@@ -1107,7 +1176,7 @@ partial class Luma : Window
         }
 
         d.PushTransform(new TranslateTransform(point.X, point.Y));
-        PaintGlyph(d, shape, l != null, progress, Height);
+        PaintGlyph(d, shape, l != null, progress, Height, ink);
         d.Pop();
     }
 

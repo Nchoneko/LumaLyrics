@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -82,6 +82,13 @@ partial class Luma
             }
 
             last = i;
+        };
+        host.SizeChanged += (s, e) =>
+        {
+            if (!nav.IsLoaded || nav.SelectedIndex != nav.Items.Count - 1) return;
+            var footer = (ListBoxItem)nav.SelectedItem;
+            shift.BeginAnimation(TranslateTransform.YProperty, null);
+            shift.Y = footer.TranslatePoint(new Point(0, (footer.ActualHeight - marker.Height) / 2), host).Y;
         };
         w.Loaded += (s, e) => show();
         nav.SelectionChanged += (s, e) => show();

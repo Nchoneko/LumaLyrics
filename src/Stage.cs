@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Windows;
@@ -147,11 +147,11 @@ partial class Luma
             d.DrawGeometry(null, new Pen(Ink(V("outline", "#0C0F19")), N("stroke", 16) * .2) { LineJoin = PenLineJoin.Round }, g);
     }
 
-    void PaintGlyph(DrawingContext d, Geometry g, bool active, double progress, double h)
+    void PaintGlyph(DrawingContext d, Geometry g, bool active, double progress, double h, string ink = null)
     {
         if (g.Bounds.IsEmpty)
             return;
-        string fg = active ? V("current", "#FFFFFF") : V("other", "#D0DFE6");
+        string fg = ink ?? (active ? V("current", "#FFFFFF") : V("other", "#D0DFE6"));
         if (active && !B("plain") && !UniformSweep && paintedLine != null && paintedLine.words.Count == 0 && progress == 0)
             fg = Highlight;
         string lit = active ? Highlight : "";
@@ -270,7 +270,111 @@ partial class Luma
         }
     }
 
-    bool outputReady;
+    SpectrumCapture spectrum;
+    double samplePeak = -1;
+    readonly double[] rawBands = new double[160], maxima = new double[160];
+    int displayedBands, displayedRate;
+    double lastSpectrum;
+    static readonly char[] invalidProgramChars = Path.GetInvalidFileNameChars();
+    static string ProcessNameFor(string app)
+    {
+        if (string.IsNullOrWhiteSpace(app)) return null;
+        switch (PlayerId(app))
+        {
+            case "netease": return "cloudmusic";
+            case "qq": return "QQMusic";
+        }
+        if (app.StartsWith("SpotifyAB.SpotifyMusic_", StringComparison.OrdinalIgnoreCase)) return "Spotify";
+        if (app.IndexOfAny(invalidProgramChars) >= 0 || app.Contains("!")) return null;
+        string name = app.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? app.Substring(0, app.Length - 4) : app;
+        return string.IsNullOrWhiteSpace(name) ? null : name;
+    }
+
+    string SpectrumTarget()
+    {
+        switch (N("waveSource", 0))
+        {
+            case 0: return "";
+            case 1: return ProcessNameFor(source);
+            case 2: return "cloudmusic";
+            case 3: return "QQMusic";
+            case 4:
+                string name = V("waveExe", "");
+                return string.IsNullOrWhiteSpace(name) || name.IndexOfAny(invalidProgramChars) >= 0 ? null : name;
+            default: return null;
+        }
+    }
+
+    bool SpectrumPreviewVisible
+    {
+        get { return panel != null && panel.WindowState != WindowState.Minimized && waveState != null && waveState.IsVisible; }
+    }
+
+    void ClearSpectrum()
+    {
+        samplePeak = -1;
+        displayedBands = 0;
+        Array.Clear(levels, 0, levels.Length);
+        Array.Clear(maxima, 0, maxima.Length);
+    }
+
+    void SpectrumTick(double now)
+    {
+        bool active = WaveEnabled && (!HideBoard || SpectrumPreviewVisible) && !selfTesting && !instanceTest;
+        string captureName = active ? SpectrumTarget() : null;
+        string pathKey = active && N("waveSource", 0) == 4 ? V("wavePathKey", "") : "";
+        if (spectrum != null && (spectrum.Target != captureName || spectrum.PathKey != pathKey))
+        {
+            spectrum.Dispose();
+            spectrum = null;
+            ClearSpectrum();
+            RefreshSpectrum();
+            InvalidateVisual();
+        }
+        if (captureName == null) return;
+        int bands = N("bands", 96), rate = N("waveSpeed", 24);
+        if (spectrum == null) spectrum = new SpectrumCapture(bands, rate, captureName, pathKey);
+        double period = 1000.0 / rate;
+        bool reconfigure = displayedBands != bands || displayedRate != rate;
+        if (!reconfigure && now - waveTime + .6 < period) return;
+        waveTime = reconfigure || now - waveTime > period * 2 ? now : waveTime + period;
+        displayedRate = rate;
+        double elapsed = Math.Max(1, now - lastSpectrum);
+        lastSpectrum = now;
+        if (displayedBands != bands)
+        {
+            Array.Clear(levels, 0, levels.Length);
+            Array.Clear(maxima, 0, maxima.Length);
+            displayedBands = bands;
+        }
+        double previousPeak = samplePeak;
+        samplePeak = spectrum.Read(rawBands, bands, rate);
+        if (samplePeak < 0)
+        {
+            if (previousPeak >= 0)
+            {
+                ClearSpectrum();
+                RefreshSpectrum();
+                InvalidateVisual();
+            }
+            return;
+        }
+        if (previousPeak == 0 && samplePeak == 0 && Array.TrueForAll(maxima, m => m == 0)) return;
+        int smooth = N("smooth", 0);
+        double gain = N("waveGain", 100) / 100.0;
+        for (int i = 0; i < bands; i++)
+        {
+            double target = Spectrum.Height(rawBands[i], gain);
+            double tau = target > levels[i] ? 22 : 105;
+            double a = smooth == 1 ? 1 : 1 - Math.Exp(-elapsed / (smooth == 2 ? tau * 2 : tau));
+            levels[i] += (target - levels[i]) * a;
+            if (levels[i] < .001) levels[i] = 0;
+            maxima[i] = Math.Max(levels[i], maxima[i] - elapsed / 850);
+        }
+        RefreshSpectrum();
+        if (!HideBoard) InvalidateVisual();
+    }
+
     double[] levels = new double[160];
     double waveTime;
     void PaintWave(DrawingContext d)
@@ -281,16 +385,23 @@ partial class Luma
         double w = (Width - 36) * N("waveWidth", 100) / 100.0 / n;
         int direction = N("direction", 0);
         double hmax = Math.Min(Height - 8, N("barHeight", 64));
+        double minimum = Math.Min(hmax, N("barMin", 4)), bw = w * N("barWidth", 45) / 100.0;
+        bool showPeaks = B("peakLine");
         double y = (pos == 0 ? Height - 4 - (direction == 1 ? hmax : direction == 2 ? hmax * .5 : 0) : pos == 1 ? 4 + (direction == 0 ? hmax : direction == 2 ? hmax * .5 : 0) : Height / 2) + N("waveY", 0);
         var brush = Ink(B("waveArt") && art != null ? Tone(N("waveTint", -35)) : V("waveColor", "#7FD4FF"));
         brush.Opacity = N("waveAlpha", 30) / 100.0;
         for (int i = 0; i < n; i++)
         {
-            double h = Math.Min(hmax, N("barMin", 4) + levels[160 - n + i] * hmax);
-            double x = (Width - n * w) / 2 + i * w, top = y - (direction == 0 ? h : direction == 2 ? h / 2 : 0), bw = w * N("barWidth", 45) / 100.0;
+            double h = minimum + levels[i] * (hmax - minimum);
+            double x = (Width - n * w) / 2 + i * w, top = y - (direction == 0 ? h : direction == 2 ? h / 2 : 0);
             d.DrawRoundedRectangle(brush, null, new Rect(x, top, bw, h), bw / 2, bw / 2);
-            if (B("peakLine"))
-                d.DrawRectangle(brush, null, new Rect(x, direction == 1 ? top + h + 2 : top - 3, bw, 2));
+            if (showPeaks && maxima[i] > .001)
+            {
+                double mark = minimum + maxima[i] * (hmax - minimum);
+                if (direction == 2) mark /= 2;
+                if (direction != 1) d.DrawRectangle(brush, null, new Rect(x, y - mark - 3, bw, 2));
+                if (direction != 0) d.DrawRectangle(brush, null, new Rect(x, y + mark + 1, bw, 2));
+            }
         }
     }
 
@@ -401,19 +512,7 @@ partial class Luma
         }
 
         PassThrough(this, locked || Gaming("autoLock") || hide || cut);
-        if (!hide && WaveEnabled && now - waveTime >= 1000.0 / N("waveSpeed", 24))
-        {
-            double period = 1000.0 / N("waveSpeed", 24);
-            waveTime = now - waveTime > period * 2 ? now : waveTime + period;
-            double a = N("smooth", 0) == 0 ? .48 : N("smooth", 0) == 1 ? 1 : .2;
-            double sample = meter.Level(Now());
-            outputReady = sample >= 0;
-            double level = Math.Sqrt(Math.Max(0, sample));
-            Array.Copy(levels, 1, levels, 0, 159);
-            levels[159] += a * (level - levels[159]);
-            InvalidateVisual();
-        }
-
+        if (spectrum == null || Now() - lastComposition > 32 || !WaveEnabled) SpectrumTick(now);
         UpdateControls(now);
     }
 

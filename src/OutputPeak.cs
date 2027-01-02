@@ -5,21 +5,23 @@ using System.Runtime.InteropServices;
 sealed class OutputPeak : IDisposable
 {
     [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
-    class Enumerator
+    internal class Enumerator
     {
     }
 
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface Devices
+    internal interface Devices
     {
         void EnumAudioEndpoints(int f, int m, out IntPtr collection);
         void GetDefaultAudioEndpoint(int flow, int role, out Device endpoint);
     }
 
     [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface Device
+    internal interface Device
     {
         void Activate(ref Guid iid, int context, IntPtr parameters, [MarshalAs(UnmanagedType.IUnknown)] out object obj);
+        void OpenPropertyStore(int mode, out IntPtr store);
+        void GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
     }
 
     [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

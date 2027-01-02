@@ -37,6 +37,32 @@ partial class Luma
             if (Directory.GetFiles(recorder.Folder).Length != 1 ||
                 !File.Exists(Path.Combine(recorder.Folder, "other.log"))) throw new Exception("log clearing");
         }
+        for (int align = 0; align <= 2; align++)
+        {
+            double y = RowAnchor(align, 500, 62) - 132;
+            double expected = new[] { 250.0, 80.0, 420.0 }[align];
+            if (y + TransitionShift(align, 500, 146, y, 1) != expected ||
+                TransitionShift(align, 500, 146, y, 0) != 0)
+                throw new Exception("bilingual scroll anchor");
+        }
+        var virtualArea = new System.Windows.Rect(-1920, -1080, 3840, 2160);
+        if (!OnDesktop(virtualArea, -1500, 150, 950, 230) ||
+            !OnDesktop(virtualArea, 120, -600, 950, 230) ||
+            OnDesktop(virtualArea, 2400, 0, 950, 230) ||
+            OnDesktop(virtualArea, -3000, 0, 950, 230))
+            throw new Exception("negative display coordinates");
+        if (ReadSetting("-123,25", 0) != -123.25 || ReadSetting("32.5", 0) != 32.5 ||
+            ReadSetting("NaN", 9) != 9 || ReadSetting("Infinity", 9) != 9)
+            throw new Exception("settings numbers");
+        string stagedFile = Path.Combine(dir, "staged-test.bin");
+        string finalFile = Path.Combine(dir, "final-test.bin");
+        File.WriteAllText(stagedFile, "validated");
+        File.WriteAllText(finalFile, "different");
+        using (var stage = File.OpenRead(stagedFile))
+        {
+            try { StartVerified(finalFile, "test", stage); throw new Exception("mismatched update image"); }
+            catch (InvalidDataException) { }
+        }
         RestoreOptions("{}");
         if (!B("noDirect")) throw new Exception("missing direct option");
         RestoreOptions("{\"noDirect\":\"0\"}");

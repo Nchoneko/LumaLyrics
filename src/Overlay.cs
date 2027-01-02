@@ -30,7 +30,7 @@ partial class Luma
 
     void ResizeLyrics()
     {
-        Height = Math.Ceiling(Math.Min(SystemParameters.WorkArea.Height, LayoutHeight(lines, Width, rows, translations.Count > 0) + InfoHeight));
+        Height = Math.Ceiling(Math.Min(SystemParameters.WorkArea.Height, LayoutHeight(lines, Width, rows, B("translate") && translations.Count > 0) + InfoHeight));
         if (IsLoaded && Top + Height > SystemParameters.WorkArea.Bottom && Top >= SystemParameters.WorkArea.Top && Top < SystemParameters.WorkArea.Bottom)
             Top = Math.Max(SystemParameters.WorkArea.Top, SystemParameters.WorkArea.Bottom - Height - 12);
         InvalidateVisual();

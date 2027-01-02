@@ -116,6 +116,21 @@ partial class Luma
             return reader.ReadToEnd().Replace("\r", "");
     }
 
+    async void WelcomeWhenReady(bool existing)
+    {
+        // Do not tell the updater that an inaccessible, tray-less process is ready.
+        for (int i = 0; IsLoaded && !tray.Ready && i < 100; i++) await Task.Delay(50);
+        if (!IsLoaded) return;
+        if (!tray.Ready)
+        {
+            if (IsUpdateChild()) { Close(); return; }
+            Settings();
+            MessageBox.Show(panel, "托盘图标未能启动。请重新启动浮光歌词。", "浮光歌词");
+            return;
+        }
+        Welcome(existing);
+    }
+
     void Welcome(bool existing)
     {
         if (welcomed) return;
@@ -177,6 +192,7 @@ partial class Luma
             Width = Math.Min(540, SystemParameters.WorkArea.Width), Height = Math.Min(530, SystemParameters.WorkArea.Height),
             WindowStartupLocation = WindowStartupLocation.CenterScreen, Background = Ink("#141C27"),
             FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI") };
+        ThemeCaption(window);
         ok.Click += (s, e) => window.Close();
         window.Closed += (s, e) => notesWindow = null;
         notesWindow = window;
@@ -185,7 +201,7 @@ partial class Luma
 
     void UpdateCard()
     {
-        Card(9, "版本更新    ·    v" + ReleaseVersion, Project);
+        Card(6, "版本更新    ·    v" + ReleaseVersion, Project);
         var links = Row();
         Btn(links, "项目主页 ↗", () => Process.Start(Project));
         Btn(links, "更新日志", ShowNotes);
@@ -258,7 +274,7 @@ partial class Luma
         ShowUpdate();
         try
         {
-            if (MessageBox.Show(panel, "是否下载 " + release.tag_name + "，校验成功后自动关闭当前浮光歌词并启动新版？\n\n设置将保留，旧程序会备份在同一目录。选择“否”将继续使用当前版本。",
+            if (MessageBox.Show(panel, "是否下载 " + release.tag_name + "，校验成功后自动关闭当前浮光歌词并启动新版？\n\n设置将保留，旧程序会备份在程序目录下的 Support\\Backups。选择“否”将继续使用当前版本。",
                 "更新浮光歌词", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             updateState = "正在下载并验证 " + release.tag_name + "…";
             ShowUpdate();
@@ -312,10 +328,25 @@ partial class Luma
         }
     }
 
+    // Keep the final path read-locked until Windows has opened the verified image.
+    static Process StartVerified(string path, string token, FileStream staged)
+    {
+        using (var installed = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var sha = SHA256.Create())
+        {
+            staged.Position = 0;
+            if (installed.Length != staged.Length || !sha.ComputeHash(installed).SequenceEqual(sha.ComputeHash(staged)))
+                throw new InvalidDataException("更新文件与已校验的内容不一致。");
+            return Process.Start(new ProcessStartInfo(path, "--updated=" + token) { UseShellExecute = false });
+        }
+    }
+
     static void ReplaceAndStart(string path, FileStream staged)
     {
         string token = Guid.NewGuid().ToString("N");
-        string backup = path + "." + token + ".bak";
+        string folder = Path.Combine(Path.GetDirectoryName(path), "Support", "Backups");
+        Directory.CreateDirectory(folder);
+        string backup = Path.Combine(folder, Path.GetFileName(path) + "." + token + ".bak");
         string temp = staged.Name;
         using (var ready = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.ManualReset, ReadyPrefix + token))
         {
@@ -325,7 +356,7 @@ partial class Luma
             {
                 File.Move(temp, path);
                 moved = true;
-                using (var child = Process.Start(new ProcessStartInfo(path, "--updated=" + token) { UseShellExecute = false }))
+                using (var child = StartVerified(path, token, staged))
                 {
                     for (int i = 0; i < 100; i++)
                     {

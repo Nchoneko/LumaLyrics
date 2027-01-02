@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -124,16 +124,25 @@ partial class Luma
 
         if (count % 2 == 0 && N("vertical", 0) == 0)
             extra += Step;
-        if (B("translate") && bilingual)
-            extra += count * size * .74;
+        double subtitle = 0;
+        if (bilingual)
+        {
+            double primary = Label("译Ag", TrSize, RowFamily(true, true), TrWeight).Height * RowScale(true, 1, true);
+            double other = Label("译Ag", TrOtherSize, RowFamily(true, false), TrWeight).Height * RowScale(true, 0, false);
+            subtitle = Math.Max(primary, count > 1 ? other : 0) + 2;
+        }
+        double main = Label("词Ag", size).Height * RowScale(false, 1, true);
+        if (count > 1) main = Math.Max(main, Label("词Ag", OtherSize, RowFamily(false, false)).Height * RowScale(false, 0, false));
+        double pitch = Math.Max(Step, main + gap) + subtitle;
         if (B("rotate") && count > 1)
             extra += Math.Min(1.5 * Step, Math.Abs(Math.Sin(Fan(1) * Math.PI / 180)) * width);
-        return count * Step + 18 + Math.Min(extra, 4 * Step + count * size * .74);
+        return count * pitch + 18 + Math.Min(extra, 4 * Step);
     }
 
     sealed class RowBox
     {
         public string text, tr;
+        public FormattedText face, subtitle;
         public Line active;
         public double y, h, scale, dist, alpha, subSize, mainHeight;
         public List<Piece> parts;
@@ -174,17 +183,18 @@ partial class Luma
         {
             double cy = y + r.mainHeight / 2;
             dc.PushTransform(new ScaleTransform(r.scale, r.scale, Pivot(width), cy));
-            Draw(dc, r.text, size, cy, r.active, t, width, sample);
+            Draw(dc, r.text, size, cy, r.active, t, width, sample, r.face);
             dc.Pop();
             y += r.mainHeight;
         }
 
         if (r.tr != "")
         {
-            double cy = y + r.subSize * Label(r.tr, size).Height * .5 + 2;
+            double cy = y + r.subSize * r.subtitle.Height * .5 + 2;
             dc.PushTransform(new ScaleTransform(r.subSize, r.subSize, Pivot(width), cy));
-            dc.PushOpacity(.86);
-            Draw(dc, r.tr, size, cy, null, t, width, sample);
+            dc.PushOpacity(N("trOpacity", 86) / 100.0);
+            Draw(dc, r.tr, size, cy, null, t, width, sample, r.subtitle,
+                r.active != null ? V("trCurrent", "#D0DFE6") : V("trOther", "#D0DFE6"));
             dc.Pop();
             dc.Pop();
         }
@@ -232,6 +242,16 @@ partial class Luma
         return true;
     }
 
+    static double RowAnchor(int vertical, double areaHeight, double rowHeight)
+    {
+        return vertical == 1 ? 7 + rowHeight / 2 : vertical == 2 ? areaHeight - 7 - rowHeight / 2 : areaHeight / 2;
+    }
+
+    static double TransitionShift(int vertical, double areaHeight, double previousHeight, double previousY, double offset)
+    {
+        return offset * (RowAnchor(vertical, areaHeight, previousHeight) - previousY);
+    }
+
     void ComposeRows(DrawingContext dc, IList<Line> list, int i, double t, double offset, double width, double height, int count, bool sample)
     {
         if (!sample && i != softLine)
@@ -257,22 +277,23 @@ partial class Luma
                 continue;
             bool active = j == i && !caption;
             double focus = Math.Max(0, 1 - Math.Abs(dist));
-            double scale = (N("neighbor", 72) + (N("scale", 100) - N("neighbor", 72)) * focus) / 100.0;
-            var ft = Label(str, size);
+            double scale = RowScale(false, focus, active);
+            var ft = Label(str, active ? size : OtherSize, RowFamily(false, active));
             double w = Math.Max(1, ft.WidthIncludingTrailingWhitespace);
             var r = new RowBox
             {
                 text = str,
+                face = ft,
                 tr = "",
                 active = active ? list[j] : null,
                 dist = dist
             };
-            if (j >= 0 && B("translate"))
-                r.tr = sample ? (active ? "Light follows every beat" : "") : Translation(list[j]);
+            if (j >= 0 && (B("translate") || sample && PreviewTranslation))
+                r.tr = sample ? (active ? "Light follows every beat" : j < i ? "A quiet morning" : "The melody drifts away") : Translation(list[j]);
             if (!string.IsNullOrWhiteSpace(r.tr))
             {
-                var sub = Label(r.tr, size);
-                r.subSize = Math.Min(.51, space / Math.Max(1, sub.WidthIncludingTrailingWhitespace));
+                var sub = r.subtitle = Label(r.tr, active ? TrSize : TrOtherSize, RowFamily(true, active), TrWeight);
+                r.subSize = Math.Min(RowScale(true, focus, active), space / Math.Max(1, sub.WidthIncludingTrailingWhitespace));
                 r.h = sub.Height * r.subSize + 2;
             }
             else
@@ -305,8 +326,8 @@ partial class Luma
             return;
         var center = boxes.Find(b => b.active != null) ?? boxes.OrderBy(b => Math.Abs(b.dist - offset)).First();
         int mid = boxes.IndexOf(center);
-        double start = v == 1 ? 7 + center.h / 2 : v == 2 ? height - 7 - center.h / 2 : height / 2;
-        center.y = start + center.dist * Step * (fan ? .72 : 1);
+        double start = RowAnchor(v, height, center.h);
+        center.y = start;
         for (int side = -1; side <= 1; side += 2)
         {
             for (int k = mid + side; k >= 0 && k < boxes.Count; k += side)
@@ -319,6 +340,16 @@ partial class Luma
                 r.y = prev.y + side * delta;
             }
         }
+
+        // The previous row may have a translation, wrapping or a different
+        // font. Anchor the transition to its actual centre, not a fixed pitch.
+        double travel = center.dist * Step * (fan ? .72 : 1);
+        if (offset > 0 && center.active != null && mid > 0)
+        {
+            var previous = boxes[mid - 1];
+            travel = TransitionShift(v, height, previous.h, previous.y, offset);
+        }
+        foreach (var r in boxes) r.y += travel;
 
         foreach (var r in boxes.OrderByDescending(b => b.active != null ? -1 : Math.Abs(b.dist)))
         {

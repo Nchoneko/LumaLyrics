@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
@@ -10,12 +10,27 @@ using Windows.Media.Control;
 
 partial class Luma
 {
+    static void DoubleClickThumb(Slider bar)
+    {
+        bar.ApplyTemplate();
+        var track = (System.Windows.Controls.Primitives.Track)bar.Template.FindName("PART_Track", bar);
+        foreach (int clicks in new[] { 1, 2 })
+        {
+            var mouse = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,
+                Environment.TickCount, System.Windows.Input.MouseButton.Left);
+            typeof(System.Windows.Input.MouseButtonEventArgs).GetProperty("ClickCount").SetValue(mouse, clicks, null);
+            mouse.RoutedEvent = System.Windows.Input.Mouse.PreviewMouseDownEvent;
+            track.Thumb.RaiseEvent(mouse);
+        }
+    }
+
     static void SelfTest()
     {
         try
         {
             dir = Path.Combine(Environment.CurrentDirectory, "test-work");
             Directory.CreateDirectory(dir);
+            TestSpectrum();
             var release = new Release { tag_name = "v0.0.10" };
             if (!release.NewerThan("0.0.9") || release.NewerThan("0.0.10") || release.NewerThan("1.0.0"))
                 throw new Exception("update ordering");
@@ -28,10 +43,33 @@ partial class Luma
             release.tag_name = "v0.0.11-beta";
             try { release.NewerThan("0.0.10"); throw new Exception("unstable tag"); }
             catch (InvalidDataException) { }
+            string stem = string.Join("-", Enumerable.Repeat("AB", 32));
+            string[] tails = { ".lrc", ".lrc.manual", ".lrc.translation", ".lrc.query", ".offset", ".voice1" };
+            foreach (string tail in tails) File.WriteAllText(Path.Combine(dir, stem + tail), tail);
+            File.WriteAllText(Path.Combine(dir, stem + ".personal"), "keep");
             var a = new Luma();
+            foreach (string tail in tails)
+                if (File.Exists(Path.Combine(dir, stem + tail)) || File.ReadAllText(Path.Combine(dir, "Tracks", stem + tail)) != tail)
+                    throw new Exception("track migration " + tail);
+            File.WriteAllText(Path.Combine(dir, stem + ".offset"), "old");
+            OrganizeTracks();
+            if (File.ReadAllText(TrackPath(stem + ".offset")) != ".offset" ||
+                File.ReadAllText(Directory.GetFiles(tracksRoot, stem + ".offset.*.previous").Single()) != "old" ||
+                File.ReadAllText(Path.Combine(dir, stem + ".personal")) != "keep")
+                throw new Exception("track conflict");
             if (a.online || !a.B("noDirect")) throw new Exception("privacy defaults");
             a.ReleaseRegression();
             a.opts["bands"] = "9999";
+            a.opts["waveSource"] = "1";
+            if (a.SpectrumTarget() != null) throw new Exception("unresolved player must stay silent");
+            a.opts["waveSource"] = "4";
+            if (a.SpectrumTarget() != null) throw new Exception("unselected EXE must stay silent");
+            a.opts.Remove("waveSource");
+            a.samplePeak = a.levels[0] = a.maxima[1] = 1;
+            a.ClearSpectrum();
+            if (a.samplePeak >= 0 || a.levels[0] != 0 || a.maxima[1] != 0) throw new Exception("stale spectrum");
+            a.opts["waveSpeed"] = "240";
+            if (a.N("waveSpeed", 24) != 120) throw new Exception("spectrum refresh limit");
             a.opts["waveSpeed"] = "0";
             if (a.N("bands", 96) > 160 || a.N("waveSpeed", 24) < 1) throw new Exception("invalid options");
             a.opts.Clear();
@@ -111,6 +149,7 @@ partial class Luma
                 throw new Exception("backward");
             dir = Path.Combine(Environment.CurrentDirectory, "test-work", "offsets");
             Directory.CreateDirectory(dir);
+            OrganizeTracks();
             a.demo = false;
             a.adjust = 50;
             a.SelectTrack("Artist A\nSong");
@@ -224,6 +263,7 @@ partial class Luma
             else
                 a.TestPlayers(null);
             File.WriteAllText("check.txt", "OK translation source, bilingual, pivot mirror, plain, word wrap, translation, pause visibility, controls, game, player selection, settings, unlock, transparent render, YRC, enhanced LRC, pause, seek, audio hold, recovery, non-silent stall, backward seek, offsets, slider, reopen, voice persistence, manual priority, consensus, +/- lag, silence, categories, hover, lock, multirow, title");
+            a.TestTray();
             a.tray.Dispose();
         }
         catch (Exception e)
@@ -233,6 +273,38 @@ partial class Luma
         }
 
         return;
+    }
+
+    void TestTray()
+    {
+        // Block the lyric dispatcher until the menu has opened, painted and closed.
+        var timings = new List<long>();
+        for (int i = 0; i < 6; i++)
+        {
+            bool hidden = (i & 1) != 0;
+            opts["off"] = hidden ? "1" : "0";
+            locked = !hidden;
+            tray.Sync();
+            var done = new System.Threading.Tasks.TaskCompletionSource<bool>();
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            tray.Post(menu =>
+            {
+                try
+                {
+                    menu.Show(new System.Drawing.Point(5, 5));
+                    menu.Refresh();
+                    timings.Add(timer.ElapsedMilliseconds);
+                    bool correct = menu.Visible && menu.Items.Count == 5 &&
+                        menu.Items[1].Text == (hidden ? "显示桌面歌词" : "隐藏桌面歌词") &&
+                        menu.Items[2].Text == (hidden ? "锁定桌面歌词" : "解锁桌面歌词");
+                    menu.Close();
+                    done.SetResult(correct);
+                }
+                catch (Exception ex) { done.SetException(ex); }
+            });
+            if (!done.Task.Wait(3000) || !done.Task.Result) throw new Exception("tray responsiveness");
+        }
+        File.WriteAllText("tray-ms.txt", string.Join(",", timings));
     }
 
     void TestPlayers(GlobalSystemMediaTransportControlsSessionManager actual)
@@ -401,12 +473,83 @@ partial class Luma
         Snapshot((FrameworkElement)panel.Content, "test-work/mid.png");
         AdvanceUI(400);
         Snapshot((FrameworkElement)panel.Content, "test-work/style.png");
-        nav.SelectedIndex = 5;
-        AdvanceUI(410);
-        Snapshot((FrameworkElement)panel.Content, "test-work/rates.png");
-        nav.SelectedIndex = 6;
-        AdvanceUI(410);
-        Snapshot((FrameworkElement)panel.Content, "test-work/media.png");
+        var tabs = (ListBox)panel.FindName("StyleTabs");
+        if (tabs.Items.Count != 8 || nav.Items.Count != 7) throw new Exception("settings groups");
+        var shots = new[] { "style", "translation", "colors", "layout", "rates", "song", "media", "wave" };
+        for (int k = 1; k < tabs.Items.Count; k++)
+        {
+            tabs.SelectedIndex = k;
+            AdvanceUI(370);
+            for (int j = 0; j < tabs.Items.Count; j++)
+            {
+                var tab = (StackPanel)panel.FindName("Style" + j);
+                if (tab.IsVisible != (j == k) || tab.Children.Count == 0) throw new Exception("style tab " + j);
+            }
+            if (((Slider)panel.FindName("Rows")).IsVisible != (k == 3)) throw new Exception("layout controls");
+            Snapshot((FrameworkElement)panel.Content, "test-work/" + shots[k] + ".png");
+        }
+        var rowSlider = (Slider)panel.FindName("Rows");
+        double originalRows = rowSlider.Value;
+        rowSlider.Value = 7;
+        DoubleClickThumb(rowSlider);
+        if (rows != 3 || rowSlider.Value != 3) throw new Exception("row reset " + rows + "/" + rowSlider.Value);
+        rowSlider.Value = originalRows;
+        var waveSliders = ((StackPanel)panel.FindName("Style7")).Children.OfType<Border>()
+            .SelectMany(b => ((StackPanel)b.Child).Children.OfType<DockPanel>())
+            .SelectMany(p => p.Children.OfType<Slider>()).ToArray();
+        var refreshSlider = waveSliders.Single(s => s.Maximum == 120 && s.Minimum == 2);
+        refreshSlider.Value = 120;
+        DoubleClickThumb(refreshSlider);
+        if (refreshSlider.Value != 24 || opts.ContainsKey("waveSpeed")) throw new Exception("wave reset");
+        tabs.SelectedIndex = 1;
+        var savedStyles = new Dictionary<string,string>(opts);
+        opts["trFont"] = "Arial";
+        opts["trOtherFont"] = "Calibri";
+        opts["trSize"] = "24";
+        opts["trOtherSize"] = "16";
+        opts["otherSize"] = "21";
+        opts["otherFont"] = "Consolas";
+        opts["trScale"] = "125";
+        opts["trNeighbor"] = "75";
+        opts["trCurrent"] = "#FF8844";
+        opts["trOther"] = "#77DDFF";
+        if (TrOtherSize != 24 || OtherSize != size || RowFamily(true, false) != "Arial" ||
+            RowFamily(false, false) != font) throw new Exception("linked row styles");
+        foreach (var flag in new[] { "trOwnFont", "trOwnSize", "otherOwnFont", "otherOwnSize" })
+            Put(flag, "1");
+        if (RowFamily(false, false) != "Consolas" || OtherSize != 21 ||
+            RowFamily(true, false) != "Calibri" || TrOtherSize != 16 ||
+            RowScale(true, 0, false) != .75 || RowScale(true, 1, true) != 1.25 ||
+            Math.Abs(RowScale(true, .5, true) * TrSize - 21) > .01)
+            throw new Exception("independent row styles");
+        if (!tiles.Keys.Any(k => k.Item2 == "#FF8844") || !tiles.Keys.Any(k => k.Item2 == "#77DDFF"))
+            throw new Exception("translation palette");
+        AdvanceUI(300);
+        Snapshot((FrameworkElement)panel.Content, "test-work/linked.png");
+        Put("trFollowScale", "1");
+        if (RowScale(true, 0, false) != RowScale(false, 0, false)) throw new Exception("translation scale link");
+        Put("trOwnFont", "0");
+        Put("trOwnSize", "0");
+        if (TrOtherSize != TrSize || RowFamily(true, false) != "Arial") throw new Exception("relink");
+        Put("trOwnFont", "1");
+        Put("trOwnSize", "1");
+        if (TrOtherSize != 16 || RowFamily(true, false) != "Calibri") throw new Exception("restore after relink");
+        opts = savedStyles;
+        updateType();
+        Apply();
+        var footer = (ListBoxItem)nav.Items[6];
+        var host = (Grid)panel.FindName("NavHost");
+        double oldWidth = panel.Width, oldHeight = panel.Height;
+        panel.Width = panel.MinWidth;
+        panel.Height = panel.MinHeight;
+        tabs.SelectedIndex = 3;
+        AdvanceUI(400);
+        Snapshot((FrameworkElement)panel.Content, "test-work/narrow.png");
+        if (Math.Abs(footer.TranslatePoint(new Point(0, footer.ActualHeight), host).Y - host.ActualHeight) > 3)
+            throw new Exception("footer anchor");
+        panel.Width = oldWidth;
+        panel.Height = oldHeight;
+        AdvanceUI(100);
         nav.SelectedIndex = 3;
         nav.SelectedIndex = 0;
         AdvanceUI(380);

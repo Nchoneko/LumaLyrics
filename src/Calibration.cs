@@ -8,7 +8,7 @@ partial class Luma
     bool unsaved;
     string SongFile(string id)
     {
-        return Path.ChangeExtension(PathFor(id), ".offset");
+        return TrackPath(Path.GetFileName(Path.ChangeExtension(PathFor(id), ".offset")));
     }
 
     double Effective
@@ -29,6 +29,7 @@ partial class Luma
         localLength = trackLength = 0;
         canSeek = canNext = canPrev = canToggle = false;
         Array.Clear(levels, 0, levels.Length);
+        Array.Clear(maxima, 0, maxima.Length);
         translations.Clear();
         key = id;
         songDelay = 0;
@@ -60,12 +61,7 @@ partial class Luma
         songDelay = Math.Max(-5000, Math.Min(5000, ms));
         try
         {
-            string path = SongFile(key), temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temp, songDelay.ToString());
-            if (File.Exists(path))
-                File.Replace(temp, path, null);
-            else
-                File.Move(temp, path);
+            StoreText(SongFile(key), songDelay.ToString());
             unsaved = false;
         }
         catch

@@ -70,7 +70,7 @@ partial class Luma
 
     string AutoFile()
     {
-        string path = Path.ChangeExtension(PathFor(key), ".voice1");
+        string path = TrackPath(Path.GetFileName(Path.ChangeExtension(PathFor(key), ".voice1")));
         return path;
     }
 

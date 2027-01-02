@@ -118,7 +118,7 @@ partial class Luma
             return;
         int n = version;
         string path = PathFor(key);
-        if (File.Exists(path + ".translation") || (!force && MatchedRows() > 0))
+        if (File.Exists(Sidecar(path, ".translation")) || (!force && MatchedRows() > 0))
             return;
         translationJob = n;
         translationStatus = "";
@@ -127,9 +127,9 @@ partial class Luma
             string song = title, singer = artist;
             if (B("clean"))
                 song = Regex.Replace(song, @"\s*[\(（【\[].*?[\)）】\]]", "").Trim();
-            if (File.Exists(path + ".query"))
+            if (File.Exists(Sidecar(path, ".query")))
             {
-                var q = File.ReadAllLines(path + ".query");
+                var q = File.ReadAllLines(Sidecar(path, ".query"));
                 if (q.Length > 0 && q[0] != "")
                     song = q[0];
                 if (q.Length > 1 && q[1] != "")
@@ -137,7 +137,7 @@ partial class Luma
             }
 
             string raw = await Lookup(song, singer, trackLength);
-            if (n != version || !B("translate") || !online || B("noNetease") || File.Exists(path + ".translation"))
+            if (n != version || !B("translate") || !online || B("noNetease") || File.Exists(Sidecar(path, ".translation")))
                 return;
             var pair = raw.Split(new[] { separator }, StringSplitOptions.None);
             if (pair.Length < 2)
@@ -222,7 +222,7 @@ partial class Luma
 
     async Task<List<Line>> ReadLyrics(string path, double duration, bool refresh, int n)
     {
-        string manual = path + ".manual", cacheDir = Path.Combine(dir, "Matched");
+        string manual = Sidecar(path, ".manual"), cacheDir = Path.Combine(dir, "Matched");
         string file = Path.Combine(cacheDir, Path.GetFileName(path));
         if (!refresh)
         {
@@ -235,9 +235,9 @@ partial class Luma
         string song = title, singer = artist;
         if (B("clean"))
             song = Regex.Replace(song, @"\s*[\(（【\[].*?[\)）】\]]", "").Trim();
-        if (File.Exists(path + ".query"))
+        if (File.Exists(Sidecar(path, ".query")))
         {
-            var q = File.ReadAllLines(path + ".query");
+            var q = File.ReadAllLines(Sidecar(path, ".query"));
             if (q.Length > 0 && q[0] != "")
                 song = q[0];
             if (q.Length > 1 && q[1] != "")
@@ -297,7 +297,7 @@ partial class Luma
         if (!Usable(pair[0])) return "";
         string folder = Path.Combine(dir, "Matched");
         string file = Path.Combine(folder, Path.GetFileName(path));
-        string manual = path + ".manual";
+        string manual = Sidecar(path, ".manual");
         string backup = file + "." + Guid.NewGuid().ToString("N") + ".old";
         bool originalSaved = false, trSaved = false, written = false;
         try
@@ -355,7 +355,7 @@ partial class Luma
 
     void ReadTranslations(string path)
     {
-        var tr = path + ".translation";
+        var tr = Sidecar(path, ".translation");
         if (!File.Exists(tr) && translations.Count == 0)
             tr = Path.Combine(dir, "Matched", Path.GetFileName(path) + ".tr");
         if (File.Exists(tr))
@@ -414,7 +414,7 @@ partial class Luma
         var list = Line.Parse(raw);
         if (list.Count == 0)
             throw new Exception("译文需包含时间戳。");
-        StoreText(PathFor(id) + ".translation", raw);
+        StoreText(Sidecar(PathFor(id), ".translation"), raw);
         translations = list;
         translationStatus = "";
         Put("translate", "1");
@@ -427,7 +427,7 @@ partial class Luma
         string id = key, path = PathFor(id);
         string file = new[]
         {
-            path + ".manual",
+            Sidecar(path, ".manual"),
             Path.Combine(dir, "Matched", Path.GetFileName(path)),
             path
         }.FirstOrDefault(File.Exists);

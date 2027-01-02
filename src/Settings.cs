@@ -1,13 +1,38 @@
-﻿using System;
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
 
 partial class Luma
 {
     Window panel;
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    static void ThemeCaption(Window window)
+    {
+        // Apply before first paint. Leave system buttons, resizing and snap behavior intact.
+        window.SourceInitialized += (s, e) =>
+        {
+            if (SystemParameters.HighContrast) return;
+            IntPtr hwnd = new WindowInteropHelper(window).Handle;
+            int dark = 1;
+            if (DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int)) != 0)
+                DwmSetWindowAttribute(hwnd, 19, ref dark, sizeof(int));
+            // Windows 11 also supports explicit COLORREF values. Older builds ignore these.
+            var brush = window.Background as SolidColorBrush;
+            if (brush == null) return;
+            var c = brush.Color;
+            int background = c.R | (c.G << 8) | (c.B << 16);
+            int text = 0xFAF7F4;
+            if (DwmSetWindowAttribute(hwnd, 35, ref background, sizeof(int)) == 0)
+                DwmSetWindowAttribute(hwnd, 36, ref text, sizeof(int));
+        };
+    }
     string mode = "等待播放器";
     CloudTime clock;
     double retry = -1;
@@ -72,6 +97,26 @@ partial class Luma
         }
     }
 
+    static void ResetThumb(Slider slider, Action reset)
+    {
+        bool firstOnThumb = false;
+        slider.AddHandler(System.Windows.Input.Mouse.PreviewMouseDownEvent, new System.Windows.Input.MouseButtonEventHandler((sender, e) =>
+        {
+            if (e.ChangedButton != System.Windows.Input.MouseButton.Left) return;
+            var track = slider.Template.FindName("PART_Track", slider) as System.Windows.Controls.Primitives.Track;
+            var hit = e.OriginalSource as DependencyObject;
+            bool onThumb = track != null && track.Thumb != null && hit != null &&
+                (hit == track.Thumb || track.Thumb.IsAncestorOf(hit));
+            if (e.ClickCount == 2 && firstOnThumb && onThumb)
+            {
+                e.Handled = true;
+                reset();
+            }
+            firstOnThumb = e.ClickCount == 1 && onThumb;
+        }), true);
+        slider.ToolTip = "双击圆点恢复默认值";
+    }
+
     void Settings()
     {
         if (panel != null)
@@ -84,6 +129,7 @@ partial class Luma
         using (var stream = typeof(Luma).Assembly.GetManifestResourceStream("Panel.xaml"))
             panel = (Window)System.Windows.Markup.XamlReader.Load(stream);
         panel.Icon = Icon;
+        ThemeCaption(panel);
         panel.Height = Math.Min(panel.Height, SystemParameters.WorkArea.Height);
         Func<string, TextBlock> text = n => (TextBlock)panel.FindName(n);
         Func<string, Slider> bar = n => (Slider)panel.FindName(n);
@@ -103,10 +149,24 @@ partial class Luma
             {
                 text(cap).Text = b.Value + suffix;
                 set(b.Value);
+                SaveSoon();
                 RefreshPreview();
                 InvalidateVisual();
             };
         };
+        Action<string, double> defaultValue = (name, value) =>
+        {
+            var slider = bar(name);
+            ResetThumb(slider, () => { slider.Value = value; Save(); });
+        };
+        defaultValue("WidthBar", Math.Min(1050, SystemParameters.WorkArea.Width));
+        defaultValue("SizeBar", 38);
+        defaultValue("OpacityBar", 52);
+        defaultValue("Rows", 3);
+        defaultValue("Spacing", 9);
+        defaultValue("Roll", 310);
+        defaultValue("Delay", 0);
+        defaultValue("SongDelay", 0);
         bar("WidthBar").Maximum = Math.Max(1050, SystemParameters.WorkArea.Width);
         slide("WidthBar", "WidthValue", Width, " px", x =>
         {
@@ -114,9 +174,11 @@ partial class Luma
             Width = x;
             ResizeLyrics();
         });
-        slide("SizeBar", "SizeValue", size, "", x =>
+        slide("SizeBar", "SizeValue", size, " px", x =>
         {
             size = (int)x;
+            DropTiles();
+            if (updateType != null) updateType();
             ResizeLyrics();
         });
         slide("OpacityBar", "OpacityValue", bg == 0 ? 52 : Math.Max(15, Math.Min(88, bg)), " %", x => bg = (int)x);
@@ -140,11 +202,15 @@ partial class Luma
         click("Pin", () => Lock(true));
         click("Zero", () => bar("Delay").Value = 0);
         click("ImportFile", Import);
+        var fontPick = (Button)panel.FindName("FontPick");
+        fontPick.Content = font + "  ▾";
         click("FontPick", () =>
         {
             ChooseFont();
+            fontPick.Content = font + "  ▾";
             bar("SizeBar").Value = size;
-            ResizeLyrics();
+            if (updateType != null) updateType();
+            Apply();
         });
         Action colors = () =>
         {
@@ -165,6 +231,32 @@ partial class Luma
         });
         var nav = (ListBox)panel.FindName("Navigation");
         var pages = sections;
+        var tabs = (ListBox)panel.FindName("StyleTabs");
+        var styleBar = (StackPanel)panel.FindName("StyleHeader");
+        tabs.SizeChanged += (s, e) => tabs.FontSize = e.NewSize.Width < 510 ? 12 : 13;
+        panel.SizeChanged += (s, e) =>
+        {
+            if (preview != null) preview.Height = Math.Max(88, Math.Min(132, panel.ActualHeight * .22 - 20));
+        };
+        var viewer = (ScrollViewer)panel.FindName("Viewer");
+        int lastTab = 0;
+        Action selectTab = () =>
+        {
+            int index = tabs.SelectedIndex;
+            if (index < 0) return;
+            for (int j = 0; j < tabs.Items.Count; j++)
+            {
+                var page = (StackPanel)panel.FindName("Style" + j);
+                page.Visibility = j == index ? Visibility.Visible : Visibility.Collapsed;
+                if (j == index && panel.IsLoaded && SystemParameters.ClientAreaAnimation)
+                    Appear(page, index < lastTab ? -1 : 1, 0);
+            }
+            ((Border)panel.FindName("PreviewFrame")).Visibility = index < 5 ? Visibility.Visible : Visibility.Collapsed;
+            RefreshPreview();
+            viewer.ScrollToTop();
+            lastTab = index;
+        };
+        tabs.SelectionChanged += (s, e) => selectTab();
         nav.SelectionChanged += (s, e) =>
         {
             int n = nav.SelectedIndex;
@@ -172,11 +264,12 @@ partial class Luma
                 return;
             for (int j = 0; j < pages.Length; j++)
                 ((StackPanel)panel.FindName("Page" + j)).Visibility = j == n ? Visibility.Visible : Visibility.Collapsed;
-            preview.Visibility = n == 1 ? Visibility.Visible : Visibility.Collapsed;
+            styleBar.Visibility = n == 1 ? Visibility.Visible : Visibility.Collapsed;
             text("PageTitle").Text = pages[n];
             ((ScrollViewer)panel.FindName("Viewer")).ScrollToTop();
         };
         Studio();
+        selectTab();
         AddMotion(panel, nav);
         slide("Rows", "RowsValue", rows, " 行", x =>
         {

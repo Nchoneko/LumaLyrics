@@ -185,7 +185,7 @@ partial class Luma
     }
     void LogCard()
     {
-        Card(9, "诊断日志", "仅保存在本机，最多 3 份，每份 512 KB。记录时间、渲染统计、同步与错误，不收集歌曲信息、歌词或音频。");
+        Card(6, "诊断日志", "仅保存在本机，最多 3 份，每份 512 KB。记录时间、渲染统计、同步与错误，不收集歌曲信息、歌词或音频。");
         Flags("!noLog 启用本地日志");
         logState = StatusLine();
         group.Children.Add(logState);

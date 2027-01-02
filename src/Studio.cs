@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -24,7 +24,11 @@ partial class Luma
         // A previous version or a hand-edited config can bypass the slider limits.
         switch (k)
         {
-            case "weight": return Math.Max(100, Math.Min(900, n));
+            case "trSize": case "trOtherSize": return Math.Max(9, Math.Min(68, n));
+            case "otherSize": return Math.Max(16, Math.Min(68, n));
+            case "trOpacity": return Math.Max(5, Math.Min(100, n));
+            case "trScale": case "trNeighbor": return Math.Max(45, Math.Min(160, n));
+            case "trWeight": case "weight": return Math.Max(100, Math.Min(900, n));
             case "fan": return Math.Max(1, Math.Min(10, n));
             case "tint": return Math.Max(-70, Math.Min(70, n));
             case "stroke": return Math.Max(0, Math.Min(60, n));
@@ -45,7 +49,8 @@ partial class Luma
             case "barHeight": return Math.Max(8, Math.Min(180, n));
             case "barMin": return Math.Max(0, Math.Min(12, n));
             case "waveAlpha": return Math.Max(5, Math.Min(100, n));
-            case "waveSpeed": return Math.Max(2, Math.Min(30, n));
+            case "waveGain": return Math.Max(10, Math.Min(400, n));
+            case "waveSpeed": return Math.Max(2, Math.Min(120, n));
             case "gameAlpha": return Math.Max(5, Math.Min(100, n));
             case "limit": return Math.Max(20, Math.Min(1000, n));
             default: return n;
@@ -60,20 +65,27 @@ partial class Luma
     static readonly string[] sections =
     {
         "桌面歌词",
-        "字体与颜色",
+        "歌词样式",
         "歌词同步",
         "人声校准",
         "播放与歌词源",
-        "显示与动效",
-        "歌曲与控制",
-        "音乐波形",
         "游戏模式",
         "通用与关于"
     };
     StackPanel group;
     void Card(int page, string title, string note = "")
     {
-        var body = (StackPanel)panel.FindName("Page" + page);
+        AddCard("Page" + page, title, note);
+    }
+
+    void StyleCard(int tab, string title, string note = "")
+    {
+        AddCard("Style" + tab, title, note);
+    }
+
+    void AddCard(string container, string title, string note)
+    {
+        var body = (StackPanel)panel.FindName(container);
         group = new StackPanel();
         body.Children.Add(new Border { Style = (Style)panel.FindResource("card"), Child = group });
         group.Children.Add(new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
@@ -119,7 +131,7 @@ partial class Luma
         return b;
     }
 
-    void Apply()
+    void Apply(bool deferSave = false)
     {
         cache.Clear();
         shapes.Clear();
@@ -133,13 +145,29 @@ partial class Luma
         ResizeLyrics();
         InvalidateVisual();
         RefreshPreview();
-        Save();
+        if (deferSave) SaveSoon();
+        else Save();
+    }
+
+    void ApplyRange(string key)
+    {
+        // Frequency and geometry sliders do not change any lyric glyphs.
+        if (key.StartsWith("wave", StringComparison.Ordinal) || key.StartsWith("bar", StringComparison.Ordinal) || key == "bands")
+        {
+            RefreshSpectrum();
+            InvalidateVisual();
+            SaveSoon();
+            return;
+        }
+        if (updateType != null) updateType();
+        Apply(true);
     }
 
     Action updateType;
     void Put(string k, string value)
     {
         opts[k] = value;
+        if (k == "off") tray.Sync();
         if (k == "noLog") ConfigureLog();
         if (k == "cpuBoard") SetBoardRenderer();
         if (k == "fps") dueAt = 0;
@@ -162,7 +190,7 @@ partial class Luma
             EnsureTranslation();
     }
 
-    void Flags(string labels)
+    WrapPanel Flags(string labels)
     {
         var row = Row();
         foreach (var pair in labels.Split('|'))
@@ -176,12 +204,7 @@ partial class Luma
                 IsChecked = (k == "simulate" ? N(k, 1) != 0 : B(k)) != inverse,
                 Margin = new Thickness(0, 3, 22, 6)
             };
-            if (k == "translate")
-                updateType += () => c.IsChecked = B("translate");
-            if (k == "noDirect")
-                updateType += () => c.IsChecked = !B("noDirect");
-            if (k == "off")
-                updateType += () => c.IsChecked = !B("off");
+            updateType += () => c.IsChecked = (k == "simulate" ? N(k, 1) != 0 : B(k)) != inverse;
             if (k == "simulate")
                 updateType += () =>
                 {
@@ -191,6 +214,7 @@ partial class Luma
             c.Click += (s, e) => Put(k, (c.IsChecked == true) != inverse ? "1" : "0");
             row.Children.Add(c);
         }
+        return row;
     }
 
     void Choice(string k, string label, string names)
@@ -224,7 +248,7 @@ partial class Luma
             updateType += sync;
     }
 
-    void Range(string k, string label, int initial, int min, int max, string unit = "", int step = 1)
+    DockPanel Range(string k, string label, int initial, int min, int max, string unit = "", int step = 1)
     {
         var p = new DockPanel
         {
@@ -248,12 +272,32 @@ partial class Luma
             Value = N(k, initial)
         };
         v.Text = bar.Value + unit;
+        bool syncing = false;
+        if (k == "trSize" || k == "otherSize" || k == "trOtherSize" || k == "trWeight")
+            updateType += () =>
+            {
+                syncing = true;
+                bar.Value = k == "trWeight" ? TrWeight : k == "otherSize" ? OtherSize : k == "trOtherSize" ? TrOtherSize : TrSize;
+                syncing = false;
+            };
         bar.ValueChanged += (s, e) =>
         {
             v.Text = bar.Value + unit;
-            Put(k, ((int)bar.Value).ToString());
+            if (syncing) return;
+            opts[k] = ((int)bar.Value).ToString();
+            ApplyRange(k);
         };
+        ResetThumb(bar, () =>
+        {
+            // Removing the override also restores inherited sizes and weights.
+            opts.Remove(k);
+            syncing = true;
+            bar.Value = initial;
+            syncing = false;
+            ApplyRange(k);
+        });
         p.Children.Add(bar);
+        return p;
     }
 
     Action repaintDots;
@@ -306,18 +350,28 @@ partial class Luma
 
     Image preview;
     readonly List<Line> examples = Line.Parse("[00:00.00]浮光 · 桌面歌词\\n[00:03.00]听见风从窗边吹过，光落在琴键上\\n[00:07.00]旋律向远方流淌\\n[00:10.00]下一段旅程".Replace("\\n", "\n"));
+    readonly List<Line> layoutExamples = Line.Parse(
+        "[00:00.00]清晨的风吹过长街\n[00:01.00]云朵越过窗台\n[00:02.00]听见树叶轻轻摇摆\n" +
+        "[00:03.00]一路追着光的方向\n[00:04.00]听见风从窗边吹过，光落在琴键上\n" +
+        "[00:05.00]旋律向远方流淌\n[00:06.00]暮色渐渐铺开\n[00:07.00]星光映在水面\n[00:08.00]迎接下一段旅程");
     void RefreshPreview()
     {
         if (preview == null)
             return;
         var v = new DrawingVisual();
-        double w = Math.Max(320, Math.Min(Width, 740)), h = Math.Max(128, LayoutHeight(examples, w, 3, true));
+        bool layout = ((ListBox)panel.FindName("StyleTabs")).SelectedIndex == 3;
+        int count = layout ? rows : 3;
+        var sample = layout ? layoutExamples : examples;
+        int focus = layout ? (N("vertical", 0) == 1 ? 0 : N("vertical", 0) == 2 ? count - 1 : (count - 1) / 2) : 1;
+        int first = Math.Max(0, Math.Min(sample.Count - count, sample.Count / 2 - focus));
+        double w = layout ? Width : Math.Max(320, Math.Min(Width, 740));
+        double h = LayoutHeight(sample, w, count, B("translate") || PreviewTranslation);
         using (var dc = v.RenderOpen())
         {
             var card = new RectangleGeometry(new Rect(0, 0, w, h), 14, 14);
             dc.PushClip(card);
-            dc.DrawGeometry(new LinearGradientBrush(Color.FromRgb(31, 75, 83), Color.FromRgb(40, 35, 66), 25), null, card);
-            ComposeRows(dc, examples, 1, 5100, 0, w, h, 3, true);
+            dc.DrawGeometry(Brushes.Transparent, null, card);
+            ComposeRows(dc, sample, layout ? first + focus : 1, 5100, 0, w, h, count, true);
             dc.Pop();
         }
 
@@ -361,19 +415,34 @@ partial class Luma
 
         if (gameState != null && gameState.IsVisible)
             gameState.Text = !B("game") ? "游戏模式已关闭" : gaming ? "已应用游戏设置" : "正在等待匹配的前台应用";
-        if (waveState == null || !waveState.IsVisible)
-            return;
-        bool active = WaveEnabled && !HideBoard;
-        waveState.Text = !B("wave") ? "波形已关闭" : !active ? "已暂停" : !outputReady ? "未取得输出电平" : levels[159] < .004 ? "当前静音" : "正在采样   ·   " + Math.Round(levels[159] * levels[159] * 100) + "% 峰值";
+        if (spectrum == null || samplePeak <= 0) RefreshSpectrum();
+    }
+
+    void RefreshSpectrum()
+    {
+        if (!SpectrumPreviewVisible) return;
+        int n = N("bands", 96);
+        bool active = WaveEnabled && samplePeak >= 0;
+        string target = SpectrumTarget();
+        string label = target == "" ? "系统输出" : target + ".exe";
+        waveState.Text = !B("wave") ? "频谱已关闭" : !WaveEnabled ? "已暂停" :
+            target == null ? (N("waveSource", 0) == 1 ? "等待识别播放器，也可手动指定程序" : "请选择程序") :
+            label + "   ·   " + (!active ? (spectrum == null ? "连接中" : spectrum.Status) :
+                samplePeak < .0001 ? "当前静音" : "峰值 " + (20 * Math.Log10(samplePeak)).ToString("F1") + " dBFS");
         var visual = new DrawingVisual();
+        bool markers = B("peakLine");
         using (var dc = visual.RenderOpen())
         {
             dc.DrawRoundedRectangle(Ink("#101921"), null, new Rect(0, 0, 520, 70), 10, 10);
-            var brush = Ink(B("waveArt") && art != null ? Tone(35) : V("waveColor", "#7FD4FF"));
-            for (int i = 0; i < 72; i++)
+            var brush = Ink(B("waveArt") && art != null ? Tone(N("waveTint", -35)) : V("waveColor", "#7FD4FF"));
+            double step = 500.0 / n, width = step * N("barWidth", 45) / 100;
+            for (int i = 0; i < n; i++)
             {
-                double h = active ? Math.Max(2, Math.Min(56, levels[88 + i] * 92)) : 2;
-                dc.DrawRoundedRectangle(brush, null, new Rect(10 + i * 7, 35 - h / 2, 4, h), 2, 2);
+                double h = active ? Math.Max(2, levels[i] * 54) : 2;
+                double x = 10 + (i + .5) * step - width / 2;
+                dc.DrawRoundedRectangle(brush, null, new Rect(x, 62 - h, width, h), 2, 2);
+                if (active && markers && maxima[i] > .001)
+                    dc.DrawRectangle(brush, null, new Rect(x, 58 - maxima[i] * 54, width, 2));
             }
         }
 
@@ -383,8 +452,8 @@ partial class Luma
     void Studio()
     {
         repaintDots = null;
-        Card(0, "词板开关");
-        Flags("!off 显示桌面歌词|!normal 总在最前|idle 空闲隐藏");
+        Card(0, "显示与位置");
+        Flags("!off 显示桌面歌词|!normal 总在最前|idle 无曲目时隐藏");
         var p = Row();
         Btn(p, "移动到屏幕中央", () =>
         {
@@ -393,23 +462,26 @@ partial class Luma
             Top = r.Top + (r.Height - Height) / 2;
             Save();
         });
-        Btn(p, "切换锁定", () =>
+        Btn(p, "多行滚动设置 →", () =>
+        {
+            ((ListBox)panel.FindName("Navigation")).SelectedIndex = 1;
+            ((ListBox)panel.FindName("StyleTabs")).SelectedIndex = 3;
+        });
+        Btn(p, "锁定 / 解锁", () =>
         {
             Lock(!locked);
             Save();
         });
-        updateType = null;
         preview = (Image)panel.FindName("TypePreview");
         RefreshPreview();
-        Card(1, "歌词排版");
-        Flags("rotate 歌词旋转|translate 显示译文|!plain 逐词高亮");
-        Flags("simulate 无逐词时间时按句长均匀点亮");
-        Choice("align", "水平对齐", "居中|靠左|靠右");
-        Choice("vertical", "当前行位置", "居中|顶部|底部");
-        Choice("fit", "超长歌词", "横向跟随|自动缩小|自动换行");
-        Range("weight", "字重", 700, 100, 900, "", 100);
-        Range("fan", "相邻句旋转", 3, 1, 10, "°");
-        Note("开启旋转后，前后句沿对齐边展开，当前句保持水平。字重取决于字体支持的字形。");
+        group = (StackPanel)panel.FindName("FontSettings");
+        Range("weight", "原文字重", 700, 100, 900, "", 100);
+        AdjacentTypography(false);
+        StyleCard(0, "歌词高亮");
+        Flags("!plain 逐词高亮");
+        Flags("simulate 没有逐词时间时均匀高亮");
+        StyleCard(1, "译文显示", "预览使用双语示例。开启后，有译文的歌曲会在原文下方显示译文。");
+        Flags("translate 显示译文");
         translationHint = StatusLine();
         group.Children.Add(translationHint);
         var trTools = Row();
@@ -421,7 +493,7 @@ partial class Luma
                 return;
             }
 
-            if (File.Exists(PathFor(key) + ".translation"))
+            if (File.Exists(Sidecar(PathFor(key), ".translation")))
             {
                 MessageBox.Show("已使用手动导入的译文。如需替换，请重新导入。");
                 return;
@@ -431,14 +503,20 @@ partial class Luma
         });
         Btn(trTools, "导入译文", ImportTranslation);
         updateType += () => trTools.Visibility = B("translate") ? Visibility.Visible : Visibility.Collapsed;
-        updateType();
-        var page = (StackPanel)panel.FindName("Page1");
-        var layout = page.Children[page.Children.Count - 1];
-        page.Children.Remove(layout);
-        page.Children.Insert(0, layout);
-        Card(1, "配色与轮廓");
-        Flags("coverColor 封面取色|glass 常驻背景|glassArt 背景随封面");
-        Range("tint", "封面明暗", 0, -70, 70, "%");
+        FrameworkElement trColors, trScaling;
+        TranslationStyle(out trColors, out trScaling);
+        StyleCard(3, "对齐与长句");
+        Choice("align", "水平对齐", "居中|靠左|靠右");
+        Choice("vertical", "当前行位置", "居中|顶部|底部");
+        Choice("fit", "超长歌词", "横向跟随|自动缩小|自动换行");
+        Flags("rotate 相邻行扇形排列");
+        Range("fan", "每行旋转角度", 3, 1, 10, "°");
+        Note("扇形排列时前后行沿左侧或右侧展开，当前行保持水平。");
+        StyleCard(2, "背景与封面取色");
+        Flags("glass 常驻背景|glassArt 背景随封面|coverColor 高亮随封面");
+        Range("tint", "高亮取色明暗", 0, -70, 70, "%");
+        StyleCard(2, "原文与轮廓");
+        Btn(Row(), "设置译文颜色 →", () => OpenTranslationStyle(trColors));
         Palette("current 当前行 #FFFFFF|other 其他行 #D0DFE6|outline 描边 #0C0F19|shadowColor 阴影 #000000");
         var presets = Row();
         foreach (var dark in new[]
@@ -457,25 +535,29 @@ partial class Luma
                 Apply();
             });
         Range("stroke", "描边宽度", 16, 0, 60, " ×0.1");
-        Range("shadow", "阴影浓度", 40, 0, 100, "%");
-        Card(5, "刷新率", "仅在歌词变化时重绘。实际帧率受屏幕刷新率和系统负载影响。");
+        Range("shadow", "阴影不透明度", 40, 0, 100, "%");
+        StyleCard(4, "刷新率", "仅在歌词变化时重绘。实际帧率受屏幕刷新率和系统负载影响。");
         Choice("fps", "帧率上限", "自动|30|60|90|120");
         Flags("cpuBoard 词板使用软件渲染");
         Note("游戏占用显卡时可尝试软件渲染，建议上限 60 FPS。此选项只影响桌面歌词，可能增加 CPU 占用。");
-        Card(5, "暂停与恢复", "可保留封面、进度或控制键。鼠标移入词板后按设定时间恢复。");
-        Flags("pause 暂停隐藏歌词|restore 悬停恢复");
-        Range("pauseSec", "暂停后隐藏", 60, 0, 180, " 秒");
+        StyleCard(4, "暂停与恢复", "可保留封面、进度或控制键。鼠标移入词板后按设定时间恢复。");
+        Flags("pause 暂停后隐藏歌词|restore 悬停时显示");
+        Range("pauseSec", "隐藏延迟", 60, 0, 180, " 秒");
         Range("restoreMs", "悬停等待", 1000, 0, 3000, " ms", 100);
-        Flags("cutArt 隐藏封面|cutInfo 隐藏曲目信息|cutMedia 隐藏控件|cutBar 隐藏进度|cutViz 隐藏波形");
-        Card(5, "行间层次");
+        Flags("cutArt 隐藏封面|cutInfo 隐藏曲目信息|cutMedia 隐藏播放按钮|cutBar 隐藏进度|cutViz 隐藏频谱");
+        StyleCard(4, "缩放与滚动");
+        Btn(Row(), "设置译文缩放 →", () => OpenTranslationStyle(trScaling));
         Range("scale", "当前行缩放", 100, 75, 145, "%");
-        Range("neighbor", "相邻行缩放", 72, 45, 100, "%");
-        Range("fade", "逐行变淡", 11, 0, 45, "%");
-        Range("blur", "逐行模糊", 0, 0, 30, " ×0.1");
+        Flags("matchScale 相邻行同步缩放");
+        var neighborScale = Range("neighbor", "相邻行缩放", 72, 45, 100, "%");
+        updateType += () => neighborScale.Visibility = B("matchScale") ? Visibility.Collapsed : Visibility.Visible;
+        updateType();
+        Range("fade", "每行淡化幅度", 11, 0, 45, "%");
+        Range("blur", "每行模糊增量", 0, 0, 30, " ×0.1");
         Range("maxBlur", "模糊上限", 22, 0, 60, " ×0.1");
-        Choice("ease", "换行曲线", "柔和|匀速|快速落位");
-        Flags("still 关闭滚动动画");
-        Card(6, "正在播放", "封面和媒体操作依赖播放器提供的系统媒体会话。");
+        Choice("ease", "滚动曲线", "柔和|匀速|快速落位");
+        Flags("still 停用换行滚动");
+        StyleCard(5, "歌曲信息", "封面和媒体操作依赖播放器提供的系统媒体会话。");
         var statePanel = Row();
         swatch = new Border
         {
@@ -489,18 +571,38 @@ partial class Luma
         statePanel.Children.Add(mediaState);
         Flags("info 显示歌曲信息|!noCover 封面|!noTitle 歌名|!noArtist 歌手");
         Choice("infoPos", "显示位置", "顶部|底部");
-        Choice("emptyPos", "缺少歌词时", "顶部|底部|居中");
+        Choice("emptyPos", "无歌词时位置", "顶部|底部|居中");
         Choice("coverSide", "封面位置", "左侧|右侧");
         Choice("metaAlign", "文字对齐", "靠左|居中|靠右");
         Palette("metaColor 曲目信息 #FFFFFF");
-        Card(6, "播放控制", "允许锁定时操作会让控制区接收鼠标点击。播放器开放跳转权限时，可点击进度条切换时间。");
-        Flags("media 启用控制条|alwaysMedia 常驻|clickLocked 锁定时允许点击");
-        Flags("!noPrev 上一首|!noPlay 播放暂停|!noNext 下一首|!noProgress 进度条");
+        StyleCard(6, "播放控制", "控制条与悬停工具栏分开显示。开启常驻后，锁定时仍显示控制条。只有播放器支持时，才可点击进度条跳转。");
+        Flags("media 启用控制条|alwaysMedia 常驻控制条|clickLocked 锁定时允许点击");
+        Flags("!noPrev 上一首|!noPlay 播放或暂停|!noNext 下一首|!noProgress 进度条");
         Choice("mediaPos", "控制条位置", "底部|顶部");
-        Choice("mediaSide", "按钮位置", "右侧|左侧|居中");
+        Choice("mediaSide", "控制条对齐", "右侧|左侧|居中");
         Flags("buttonArt 按钮随封面|progressArt 进度随封面");
         Range("clickWait", "防误触等待", 600, 0, 2000, " ms", 100);
-        Card(7, "实时波形", "读取默认输出的电平变化，绘制滚动波形。无需麦克风，不保存音频。");
+        StyleCard(7, "实时音频频谱", "从左到右显示低频至高频。指定程序时仅分析该进程及其子进程，无法采集时暂停。浏览器无法区分标签页。");
+        Choice("waveSource", "采集来源", "系统输出|跟随播放器|网易云|QQ 音乐|指定程序");
+        var appRow = Row();
+        Btn(appRow, "选择程序…", () =>
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog { Filter = "应用程序|*.exe", Title = "选择要采集的程序（按安装位置区分同名程序）" };
+            if (dialog.ShowDialog(panel) == true)
+            {
+                opts["wavePathKey"] = SpectrumCapture.ProgramKey(dialog.FileName);
+                Put("waveExe", Path.GetFileNameWithoutExtension(dialog.FileName));
+            }
+        });
+        var selected = StatusLine();
+        appRow.Children.Add(selected);
+        Action showSource = () =>
+        {
+            appRow.Visibility = N("waveSource", 0) == 4 ? Visibility.Visible : Visibility.Collapsed;
+            selected.Text = V("waveExe", "") == "" ? "未选择" : V("waveExe", "") + ".exe";
+        };
+        updateType += showSource;
+        showSource();
         waveView = new Image
         {
             Height = 76,
@@ -509,32 +611,34 @@ partial class Luma
         group.Children.Add(waveView);
         waveState = StatusLine();
         group.Children.Add(waveState);
-        Flags("wave 启用波形|peakLine 峰值标记|waveArt 封面取色");
-        Choice("wavePos", "位置", "底部|顶部|中间");
+        Flags("wave 启用频谱|peakLine 峰值标记|waveArt 频谱随封面");
+        Choice("wavePos", "频谱位置", "底部|顶部|中间");
         Choice("waveHidden", "无控制条时", "不变|底部|顶部|中间");
-        Choice("direction", "方向", "向上|向下|双向");
-        Choice("smooth", "平滑", "柔和|直接|缓慢");
-        Palette("waveColor 波形 #7FD4FF");
-        Range("waveTint", "封面明暗", -35, -75, 75, "%");
+        Choice("direction", "频谱方向", "向上|向下|双向");
+        Choice("smooth", "电平响应", "柔和|直接|缓慢");
+        Palette("waveColor 频谱 #7FD4FF");
+        Range("waveTint", "频谱取色明暗", -35, -75, 75, "%");
         Range("waveY", "垂直偏移", 0, -150, 150, " px");
-        Range("waveWidth", "波形宽度", 100, 20, 100, "%");
+        Range("waveWidth", "频谱宽度", 100, 20, 100, "%");
         Range("bands", "柱数", 96, 12, 160);
         Range("barWidth", "柱宽", 45, 10, 100, "%");
         Range("barHeight", "最大高度", 64, 8, 180, " px");
         Range("barMin", "最小高度", 4, 0, 12, " px");
-        Range("waveAlpha", "透明度", 30, 5, 100, "%");
-        Range("waveSpeed", "每秒采样数", 24, 2, 30);
-        Card(8, "识别游戏", "填写进程名，用英文逗号分隔。仅在所列应用位于前台时生效，离开时恢复原设置。");
+        Range("waveAlpha", "频谱不透明度", 30, 5, 100, "%");
+        Range("waveSpeed", "刷新率", 24, 2, 120, " Hz");
+        Note("显示刷新率受屏幕和系统合成速度限制。双击滑块圆点可恢复默认值。");
+        Range("waveGain", "灵敏度", 100, 10, 400, "%");
+        Card(5, "识别游戏", "填写进程名，用英文逗号分隔。仅在所列应用位于前台时生效，离开时恢复原设置。");
         gameState = StatusLine();
         group.Children.Add(gameState);
         Field("games", "例如 game.exe, demo.exe");
         Flags("game 启用游戏模式|full 全屏应用也启用");
-        Card(8, "进入游戏时");
-        Flags("autoLock 自动锁定|hideGlass 隐藏背景|disableMedia 禁用控制|pauseWave 暂停波形|hideInfo 隐藏歌曲信息|hideCover 仅隐藏封面|hideMeta 仅隐藏信息文字");
+        Card(5, "进入游戏时");
+        Flags("autoLock 自动锁定|hideGlass 隐藏背景|disableMedia 禁用控制|pauseWave 暂停频谱|hideInfo 隐藏歌曲信息|hideCover 仅隐藏封面|hideMeta 仅隐藏信息文字");
         Range("gameAlpha", "词板不透明度", 78, 5, 100, "%");
         UpdateCard();
         LogCard();
-        Card(9, "启动与维护");
+        Card(6, "启动与维护");
         var auto = new CheckBox
         {
             Content = "登录 Windows 后启动浮光歌词",
@@ -571,7 +675,7 @@ partial class Luma
             }
         };
         Btn(Row(), "打开数据目录", () => System.Diagnostics.Process.Start(dir));
-        Card(9, "浮光歌词    ·    v" + ReleaseVersion, "Windows x64   ·   单实例运行\n播放进度来自 Windows 媒体会话或网易云直读。人声校准需使用带模型的可选构建。\n\n部分网易云进度读取逻辑参考 AF-Media-Bar。第三方许可见随附的 licenses 目录。");
+        Card(6, "浮光歌词    ·    v" + ReleaseVersion, "Windows x64   ·   单实例运行\n播放进度来自 Windows 媒体会话或网易云直读。人声校准需使用带模型的可选构建。\n\n部分网易云进度读取逻辑参考 AF-Media-Bar。第三方许可见安装目录 Support\\licenses 或便携包 licenses。");
         Card(4, "匹配与缓存", "网易云直读会只读访问 cloudmusic 进程的播放进度。启用 lrc.cx 会向该服务发送歌名和歌手。来源设置用于新匹配。手动导入的原文和译文独立保存。");
         Flags("!noNetease 网易云音乐|!noLrc LRCLIB|cx lrc.cx|clean 简化歌名|!noDirect 网易云直读");
         Choice("order", "优先来源", "网易云|LRCLIB|lrc.cx");
@@ -612,7 +716,7 @@ partial class Luma
                 return;
             try
             {
-                var values = File.ReadAllLines(PathFor(key) + ".query");
+                var values = File.ReadAllLines(Sidecar(PathFor(key), ".query"));
                 if (values.Length > 1)
                 {
                     query.Text = values[0];
@@ -637,7 +741,7 @@ partial class Luma
                 return;
             }
 
-            File.WriteAllLines(PathFor(key) + ".query", new[] { query.Text.Trim(), by.Text.Trim() });
+            File.WriteAllLines(Sidecar(PathFor(key), ".query"), new[] { query.Text.Trim(), by.Text.Trim() });
             LoadTrack(trackLength, true);
         });
     }

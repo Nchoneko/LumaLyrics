@@ -91,6 +91,7 @@ partial class Luma
             ResizeMode = ResizeMode.NoResize, SizeToContent = SizeToContent.WidthAndHeight,
             Background = Ink("#141C27"), FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI")
         };
+        ThemeCaption(notice);
         var dismiss = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         dismiss.Tick += (s, e) => notice.Close();
         notice.Closed += (s, e) => { dismiss.Stop(); runningNotice = null; };
