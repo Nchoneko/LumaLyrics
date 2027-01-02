@@ -12,17 +12,17 @@
 
 适用于 Windows 10 1809 及以上版本和 Windows 11 的 x64 系统，需要 .NET Framework 4.8。一般无需管理员权限。
 
-| 版本 | 下载 v0.0.12 | 使用方式 |
+| 版本 | 下载 v0.0.13 | 使用方式 |
 | --- | --- | --- |
-| 安装版 | [安装程序](https://github.com/Nchoneko/LumaLyrics/releases/download/v0.0.12/LumaLyrics-Setup-0.0.12-x64.exe) | 为当前用户安装，添加开始菜单入口，可选创建桌面快捷方式 |
-| 便携版 | [单文件 EXE](https://github.com/Nchoneko/LumaLyrics/releases/download/v0.0.12/Luma-0.0.12.exe) | 放在可写目录，双击运行 |
-| 完整压缩包 | [标准版 ZIP](https://github.com/Nchoneko/LumaLyrics/releases/download/v0.0.12/Luma-0.0.12-win-x64-standard.zip) | 解压后运行，包含文档和许可文件 |
+| 安装版 | [安装程序](https://github.com/Nchoneko/LumaLyrics/releases/download/v0.0.13/LumaLyrics-Setup-0.0.13-x64.exe) | 为当前用户安装，添加开始菜单入口，可选创建桌面快捷方式 |
+| 便携版 | [单文件 EXE](https://github.com/Nchoneko/LumaLyrics/releases/download/v0.0.13/Luma-0.0.13.exe) | 放在可写目录，双击运行 |
+| 完整压缩包 | [标准版 ZIP](https://github.com/Nchoneko/LumaLyrics/releases/download/v0.0.13/Luma-0.0.13-win-x64-standard.zip) | 解压后运行，包含文档和许可文件 |
 
 三种方式共用本机设置和逐曲校准。安装版可在 Windows「已安装的应用」中卸载，保留用户数据。
 
 ## 第一次使用
 
-1. **打开设置**　首次启动显示桌面歌词。左键单击托盘图标或再次运行程序，打开设置窗口。
+1. **打开设置**　桌面歌词和悬浮控制条不会出现在 Alt+Tab 列表中，设置窗口仍可正常切换。首次启动显示桌面歌词。左键单击托盘图标或再次运行程序，打开设置窗口。
 2. **选择播放器**　在「播放与歌词源」选择自动跟随或固定播放器。联网匹配默认关闭，也可导入 UTF-8 编码的 LRC、增强 LRC 或 YRC。
 3. **调整样式**　在「歌词样式 → 布局」设置显示行数和滚动速度。在「译文」中独立调整译文字体、字号与颜色。双击滑块圆点可恢复单项默认值。
 4. **移动与锁定**　解锁时拖动歌词，悬停可控制播放或按 0.5 秒调整本曲时间。锁定后鼠标点击穿透，悬停约一秒即可显示解锁键。工具栏关闭按钮只隐藏歌词，退出程序请用托盘菜单。

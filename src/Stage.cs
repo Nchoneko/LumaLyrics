@@ -644,10 +644,8 @@ partial class Luma
         layout.LastChildFill = true;
         controls = new Window
         {
-            ShowActivated = false,
             WindowStyle = WindowStyle.None,
             AllowsTransparency = true,
-            ShowInTaskbar = false,
             ResizeMode = ResizeMode.NoResize,
             Background = Brushes.Transparent,
             Height = 40,
@@ -660,6 +658,7 @@ partial class Luma
                 Background = Ink("#E416222F")
             }
         };
+        ConfigureOverlay(controls);
     }
 
     void UpdateControls(double now)

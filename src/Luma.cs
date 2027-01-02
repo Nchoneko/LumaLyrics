@@ -118,7 +118,7 @@ class Line
 
 partial class Luma : Window
 {
-    internal const string ReleaseVersion = "0.0.12";
+    internal const string ReleaseVersion = "0.0.13";
     [STAThread]
     static void Main()
     {
@@ -773,6 +773,21 @@ partial class Luma : Window
     static extern int GetWindowLong(IntPtr h, int i);
     [DllImport("user32.dll")]
     static extern int SetWindowLong(IntPtr h, int i, int v);
+    // Configure only the overlays before their first Show. Settings and dialogs
+    // remain ordinary switchable windows. Preserve layered and click-through flags.
+    static void ConfigureOverlay(Window window)
+    {
+        window.ShowInTaskbar = false;
+        window.ShowActivated = false;
+        window.SourceInitialized += (sender, args) =>
+        {
+            const int GwlExStyle = -20, WsExToolWindow = 0x80, WsExAppWindow = 0x40000;
+            IntPtr hwnd = new WindowInteropHelper(window).Handle;
+            int style = GetWindowLong(hwnd, GwlExStyle);
+            SetWindowLong(hwnd, GwlExStyle, (style | WsExToolWindow) & ~WsExAppWindow);
+        };
+    }
+
     void Lock(bool value)
     {
         locked = value;
@@ -951,7 +966,7 @@ partial class Luma : Window
         AllowsTransparency = true;
         Background = Brushes.Transparent;
         Topmost = true;
-        ShowInTaskbar = false;
+        ConfigureOverlay(this);
         ResizeMode = ResizeMode.NoResize;
         Height = 184;
         Center();

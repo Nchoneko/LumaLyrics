@@ -24,6 +24,17 @@ partial class Luma
         }
     }
 
+    static void CheckSwitcher(Window window, bool overlay)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        int style = GetWindowLong(hwnd, -20);
+        if (hwnd == IntPtr.Zero || window.ShowInTaskbar == overlay ||
+            ((style & 0x80) != 0) != overlay ||
+            (overlay && ((style & 0x40000) != 0 || window.ShowActivated)) ||
+            (!overlay && window.Owner != null))
+            throw new Exception("Unexpected Alt+Tab style " + window.Title + " " + style.ToString("X"));
+    }
+
     static void SelfTest()
     {
         try
@@ -78,6 +89,7 @@ partial class Luma
             a.Preview();
             a.Left = -20000;
             a.Show();
+            CheckSwitcher(a, true);
             a.UpdateLayout();
             a.Measure(new Size(a.Width, a.Height));
             a.Arrange(new Rect(0, 0, a.Width, a.Height));
@@ -116,7 +128,9 @@ partial class Luma
             a.Lock(false);
             if ((GetWindowLong(new WindowInteropHelper(a).Handle, -20) & 32) != 0)
                 throw new Exception("unlock");
+            CheckSwitcher(a, true);
             a.Settings();
+            CheckSwitcher(a.panel, false);
             a.panel.Close();
             a.Sync(1000, 0, 1, true);
             a.Sync(5000, 0, 0, false);
@@ -442,6 +456,8 @@ partial class Luma
         UpdateHover(q, 2000);
         UpdateHover(q, 2200);
         Snapshot(stripShell, "test-work/hover.png");
+        CheckSwitcher(this, true);
+        CheckSwitcher(strip, true);
         if (!stripPlay.IsVisible || !plusHalf.IsVisible || !minusHalf.IsVisible || strip.ActualWidth < 220)
             throw new Exception("hover commands " + strip.ActualWidth + " " + stripPlay.IsVisible + " " + plusHalf.IsVisible);
         toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -712,6 +728,7 @@ partial class Luma
         StageTick();
         if (pausedHidden || controls == null || !controls.IsVisible)
             throw new Exception("media");
+        CheckSwitcher(controls, true);
         opts["disableMedia"] = "1";
         gaming = true;
         UpdateControls(500);

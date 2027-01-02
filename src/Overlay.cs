@@ -121,10 +121,11 @@ partial class Luma
         strip = new Window
         {
             Title = "浮光歌词 · 操作", Owner = this, WindowStyle = WindowStyle.None,
-            AllowsTransparency = true, ShowActivated = false, ShowInTaskbar = false,
+            AllowsTransparency = true,
             Topmost = Topmost, ResizeMode = ResizeMode.NoResize, Background = Brushes.Transparent,
             Content = stripShell, SizeToContent = SizeToContent.Manual
         };
+        ConfigureOverlay(strip);
         StripButton("\uE8D6", "播放与歌词源", () => OpenPage(4));
         plusHalf = StripButton("+0.5s", "本曲歌词提前 0.5 秒", () => SetSongDelay(songDelay + 500), true);
         minusHalf = StripButton("−0.5s", "本曲歌词延后 0.5 秒", () => SetSongDelay(songDelay - 500), true);
